@@ -475,6 +475,7 @@ input[type="range"]::-moz-range-thumb {
 }
 .map-hint, .pin-chip {
   bottom: 12px;
+  pointer-events: none;
   background: var(--card);
   border-radius: 999px;
   padding: 6px 12px;
@@ -529,7 +530,14 @@ input[type="range"]::-moz-range-thumb {
   background: #e23b2f;
   box-shadow: 0 0 0 6px rgba(226, 59, 47, 0.28), 0 2px 8px rgba(0, 0, 0, 0.28);
 }
-.leaflet-container { touch-action: none; }
+.leaflet-container,
+.leaflet-container.leaflet-touch-drag,
+.leaflet-container.leaflet-touch-zoom,
+.leaflet-container.leaflet-touch-drag.leaflet-touch-zoom {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
 .leaflet-control-zoom a {
   width: 44px !important;
   height: 44px !important;

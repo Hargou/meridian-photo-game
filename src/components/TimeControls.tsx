@@ -1,15 +1,27 @@
 import { useEffect, useRef } from 'react';
 import { daysInMonth } from '../../shared/scoring';
 import { PERIODS, formatClock, monthName, periodForHour } from '../../shared/format';
+import { EMPTY_BIN_MIN_YEAR, clampYear } from '../../shared/years';
 import type { WhenValue } from '../lib/images';
 
 const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
-export function TimeControls({ value, onChange }: { value: WhenValue; onChange: (next: WhenValue) => void }) {
+export function TimeControls({
+  value,
+  onChange,
+  minYear,
+  maxYear,
+}: {
+  value: WhenValue;
+  onChange: (next: WhenValue) => void;
+  minYear?: number;
+  maxYear?: number;
+}) {
   const scroller = useRef<HTMLDivElement>(null);
-  const maxYear = Math.max(new Date().getFullYear(), value.year);
-  const minYear = Math.min(1888, value.year);
-  const days = daysInMonth(value.year, value.month);
+  const low = minYear ?? Math.min(EMPTY_BIN_MIN_YEAR, value.year);
+  const high = maxYear ?? Math.max(new Date().getFullYear(), value.year);
+  const year = clampYear(value.year, low, high);
+  const days = daysInMonth(year, value.month);
 
   useEffect(() => {
     const selected = scroller.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
@@ -18,6 +30,7 @@ export function TimeControls({ value, onChange }: { value: WhenValue; onChange: 
 
   function update(partial: Partial<WhenValue>) {
     const next = { ...value, ...partial };
+    next.year = clampYear(next.year, low, high);
     const cap = daysInMonth(next.year, next.month);
     if (next.day > cap) next.day = cap;
     onChange(next);
@@ -29,22 +42,22 @@ export function TimeControls({ value, onChange }: { value: WhenValue; onChange: 
         <span>Year</span>
       </div>
       <div className="year-row">
-        <button type="button" className="stepper" onClick={() => update({ year: Math.max(minYear, value.year - 1) })} aria-label="Previous year">
+        <button type="button" className="stepper" onClick={() => update({ year: year - 1 })} aria-label="Previous year" disabled={year <= low}>
           –
         </button>
         <div className="year-main">
-          <p className="year-num">{value.year}</p>
+          <p className="year-num">{year}</p>
           <input
             data-testid="year-slider"
             type="range"
-            min={minYear}
-            max={maxYear}
-            value={value.year}
+            min={low}
+            max={high}
+            value={year}
             aria-label="Year"
             onChange={(event) => update({ year: Number(event.target.value) })}
           />
         </div>
-        <button type="button" className="stepper" onClick={() => update({ year: Math.min(maxYear, value.year + 1) })} aria-label="Next year">
+        <button type="button" className="stepper" onClick={() => update({ year: year + 1 })} aria-label="Next year" disabled={year >= high}>
           +
         </button>
       </div>

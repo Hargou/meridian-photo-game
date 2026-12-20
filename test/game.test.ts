@@ -235,6 +235,9 @@ test('demo starts immediately and a missing roll cannot start', async () => {
     assert.equal(round?.round?.youShouldGuess, true);
     assert.equal(round?.round?.youAreOwner, false);
     assert.ok((round?.playablePhotos ?? 0) >= 5);
+    assert.equal(round?.minYear, 2005);
+    assert.ok((round?.maxYear ?? 0) >= 2017);
+    assert.ok((round?.maxYear ?? 0) >= new Date().getFullYear());
     sock.send({
       type: 'guess',
       guess: { lat: 48.85, lng: 2.35, year: 2010, month: 6, day: 15, hour: 14, minute: 0, ownerId: null } satisfies GuessInput,
@@ -375,6 +378,48 @@ test('custom timers, an off switch, and partial guesses on timeout', async () =>
     const leoGuess = revealed.reveal?.guesses.find((guess) => guess.playerId === leo.playerId);
     assert.equal(leoGuess?.timePoints, 5000);
     assert.equal(leoGuess?.locationPoints, 5000);
+  } finally {
+    for (const socket of sockets) socket.close();
+    await server.close();
+  }
+});
+
+test('the year range is the earliest photo in the bin', async () => {
+  const server = await startServer(0);
+  const sockets: WebSocket[] = [];
+  try {
+    const now = new Date().getFullYear();
+    const created = await post(server.port, '/api/rooms', { name: 'Ava' });
+    const ava = created.data as unknown as SessionInfo;
+    const sock = connect(server.port, ava);
+    sockets.push(sock.ws);
+    await sock.ready;
+    const empty = sock.states.at(-1);
+    assert.equal(empty?.playablePhotos, 0);
+    assert.equal(empty?.minYear, 1888);
+    assert.equal(empty?.maxYear, now);
+
+    await upload(server.port, ava, { ...rome, year: 1994 });
+    await upload(server.port, ava, rome);
+    const mixed = await sock.until((state) => state.playablePhotos === 2 && state.minYear === 1994);
+    assert.equal(mixed.maxYear, now);
+    assert.equal(mixed.yourPhotos.map((photo) => photo.year).sort().join(','), '1994,2016');
+
+    const same = (await post(server.port, '/api/rooms', { name: 'Sam' })).data as unknown as SessionInfo;
+    const sameSock = connect(server.port, same);
+    sockets.push(sameSock.ws);
+    await sameSock.ready;
+    await upload(server.port, same, { ...rome, year: now });
+    const flat = await sameSock.until((state) => state.playablePhotos === 1 && state.minYear === now);
+    assert.equal(flat.minYear, flat.maxYear);
+
+    const later = (await post(server.port, '/api/rooms', { name: 'Max' })).data as unknown as SessionInfo;
+    const laterSock = connect(server.port, later);
+    sockets.push(laterSock.ws);
+    await laterSock.ready;
+    await upload(server.port, later, { ...rome, year: 2035 });
+    const future = await laterSock.until((state) => state.playablePhotos === 1 && state.minYear === 2035);
+    assert.equal(future.maxYear, 2035);
   } finally {
     for (const socket of sockets) socket.close();
     await server.close();

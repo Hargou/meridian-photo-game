@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { formatWhen } from '../../shared/format';
 import type { DraftInput } from '../../shared/types';
+import { clampYear } from '../../shared/years';
 import { NEUTRAL_WHEN, type WhenValue } from '../lib/images';
 import { cx } from '../lib/cx';
 import { useSession } from '../session';
@@ -37,9 +38,13 @@ export function Play() {
 
   useEffect(() => {
     if (!round) return;
+    const neutral = {
+      ...NEUTRAL_WHEN,
+      year: clampYear(NEUTRAL_WHEN.year, state?.minYear ?? NEUTRAL_WHEN.year, state?.maxYear ?? NEUTRAL_WHEN.year),
+    };
     if (round.yourGuess) {
       const guess = round.yourGuess;
-      setWhen(guess.year != null ? whenFrom(guess) : NEUTRAL_WHEN);
+      setWhen(guess.year != null ? whenFrom(guess) : neutral);
       setLat(guess.lat);
       setLng(guess.lng);
       setOwnerId(guess.ownerId);
@@ -47,7 +52,7 @@ export function Play() {
       setWhenTouched(guess.year != null);
     } else if (round.yourDraft && (round.yourDraft.lat != null || round.yourDraft.year != null)) {
       const draft = round.yourDraft;
-      setWhen(draft.year != null ? whenFrom(draft) : NEUTRAL_WHEN);
+      setWhen(draft.year != null ? whenFrom(draft) : neutral);
       setLat(draft.lat);
       setLng(draft.lng);
       setOwnerId(draft.ownerId);
@@ -55,7 +60,7 @@ export function Play() {
       setWhenTouched(draft.year != null);
       setPlaceName('');
     } else {
-      setWhen(NEUTRAL_WHEN);
+      setWhen(neutral);
       setLat(null);
       setLng(null);
       setPlaceName('');
@@ -224,6 +229,8 @@ export function Play() {
                   <TimeControls
                     key={roundKey}
                     value={when}
+                    minYear={state.minYear}
+                    maxYear={state.maxYear}
                     onChange={(next) => {
                       setWhen(next);
                       setWhenTouched(true);

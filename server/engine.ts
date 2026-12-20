@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { WebSocket } from 'ws';
 import { daysInMonth, scorePartial } from '../shared/scoring';
+import { yearBounds } from '../shared/years';
 import { PLAYER_COLORS, TIMER_MAX_SEC, TIMER_MIN_SEC } from '../shared/types';
 import type {
   ClientState,
@@ -767,6 +768,7 @@ export class Game {
         : room.deck.length;
     const board = this.standings(room);
     const highlights = room.phase === 'final' ? this.highlights(room) : null;
+    const span = yearBounds([...room.photos.values()].map((photo) => photo.meta.year));
     return {
       code: room.code,
       demo: room.demo,
@@ -783,6 +785,8 @@ export class Game {
       inThisGame: room.phase === 'lobby' ? humans.some((item) => item.id === player.id) : room.activeIds.includes(player.id),
       playablePhotos: room.photos.size,
       plannedRounds: planned,
+      minYear: span.minYear,
+      maxYear: span.maxYear,
       serverNow: now,
       round:
         room.phase === 'round' && photo

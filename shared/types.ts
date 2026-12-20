@@ -107,6 +107,10 @@ export interface ClientState {
   inThisGame: boolean;
   playablePhotos: number;
   plannedRounds: number;
+  /** Earliest photo year in the room bin. A fixed floor only when the bin is empty. */
+  minYear: number;
+  /** At least the current year, and at least the newest photo year. */
+  maxYear: number;
   serverNow: number;
   round: null | {
     index: number;

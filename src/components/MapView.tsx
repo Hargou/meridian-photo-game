@@ -135,6 +135,7 @@ export function MapView({
   const elRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const groupRef = useRef<L.LayerGroup | null>(null);
+  const fittedRef = useRef('');
   const propsRef = useRef({ onPick, onDrag, initial });
   propsRef.current = { onPick, onDrag, initial };
   const full = useContext(MapFullContext);
@@ -148,6 +149,10 @@ export function MapView({
       minZoom: 2,
       maxZoom: 18,
       attributionControl: true,
+      dragging: true,
+      touchZoom: true,
+      scrollWheelZoom: true,
+      doubleClickZoom: true,
     });
     L.control.zoom({ position: 'bottomright' }).addTo(map);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -158,13 +163,19 @@ export function MapView({
     map.setView(start ? [start.lat, start.lng] : [20, 0], start?.zoom ?? 2);
     const group = L.layerGroup().addTo(map);
     map.on('click', (event: L.LeafletMouseEvent) => {
+      const drag = map.dragging as L.Handler & { moved?: () => boolean };
+      if (drag.moved?.()) return;
       propsRef.current.onPick?.(event.latlng.lat, event.latlng.lng);
     });
+    const publish = () => {
+      const center = map.getCenter();
+      el.dataset.lat = center.lat.toFixed(5);
+      el.dataset.lng = center.lng.toFixed(5);
+    };
+    map.on('move', publish);
+    publish();
     mapRef.current = map;
     groupRef.current = group;
-    const keepGesture = (event: Event) => event.stopPropagation();
-    el.addEventListener('touchstart', keepGesture, { passive: true });
-    el.addEventListener('touchmove', keepGesture, { passive: true });
     const refresh = () => map.invalidateSize();
     const a = window.setTimeout(refresh, 60);
     const b = window.setTimeout(refresh, 320);
@@ -173,8 +184,6 @@ export function MapView({
       window.clearTimeout(a);
       window.clearTimeout(b);
       window.removeEventListener('resize', refresh);
-      el.removeEventListener('touchstart', keepGesture);
-      el.removeEventListener('touchmove', keepGesture);
       map.remove();
       mapRef.current = null;
       groupRef.current = null;
@@ -184,7 +193,8 @@ export function MapView({
   useEffect(() => {
     const map = mapRef.current;
     const group = groupRef.current;
-    if (!map || !group) return;
+    const el = elRef.current;
+    if (!map || !group || !el) return;
     group.clearLayers();
     for (const line of lines) {
       L.polyline(shortLine(line.a, line.b), {
@@ -205,6 +215,7 @@ export function MapView({
       const point = L.marker([marker.lat, marker.lng], {
         icon,
         draggable: Boolean(marker.draggable),
+        autoPan: false,
         keyboard: false,
         zIndexOffset: truth ? 800 : 400,
       });
@@ -223,7 +234,17 @@ export function MapView({
       }
       point.addTo(group);
     }
-    if (fit && markers.length) {
+    const pin = markers.find((marker) => marker.draggable);
+    if (pin) {
+      el.dataset.pinLat = pin.lat.toFixed(5);
+      el.dataset.pinLng = pin.lng.toFixed(5);
+    } else {
+      delete el.dataset.pinLat;
+      delete el.dataset.pinLng;
+    }
+    const fitKey = markers.map((marker) => `${marker.lat.toFixed(5)},${marker.lng.toFixed(5)}`).join('|');
+    if (fit && markers.length && fitKey !== fittedRef.current) {
+      fittedRef.current = fitKey;
       const bounds = L.latLngBounds(markers.map((marker) => [marker.lat, marker.lng] as [number, number]));
       map.fitBounds(bounds.pad(0.35), { animate: false, maxZoom: 14, padding: [28, 28] });
     }

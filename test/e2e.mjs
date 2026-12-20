@@ -119,6 +119,68 @@ async function assertTap(page, testId) {
   if (!(await el.isEnabled())) throw new Error(`${testId} is not clickable`);
 }
 
+async function readCenter(page, testId) {
+  const el = page.getByTestId(testId);
+  const lat = Number(await el.getAttribute('data-lat'));
+  const lng = Number(await el.getAttribute('data-lng'));
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw new Error(`${testId} has no map center`);
+  return { lat, lng };
+}
+
+async function readPin(page, testId) {
+  const el = page.getByTestId(testId);
+  const lat = await el.getAttribute('data-pin-lat');
+  const lng = await el.getAttribute('data-pin-lng');
+  if (!lat || !lng) return null;
+  return { lat: Number(lat), lng: Number(lng) };
+}
+
+async function panMap(page, testId, kind) {
+  const canvas = page.getByTestId(testId);
+  await canvas.scrollIntoViewIfNeeded();
+  await canvas.locator('.leaflet-tile-loaded').first().waitFor({ timeout: 8000 });
+  const before = await readCenter(page, testId);
+  const pinBefore = await readPin(page, testId);
+  const box = await canvas.boundingBox();
+  if (!box || box.width < 80 || box.height < 80) throw new Error(`${testId} is too small to pan`);
+  const x = Math.round(box.x + 36);
+  const y = Math.round(box.y + box.height * 0.62);
+  if (kind === 'mouse') {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 130, y - 28, { steps: 10 });
+    await page.mouse.up();
+  } else {
+    const client = await page.context().newCDPSession(page);
+    try {
+      await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
+      for (let step = 1; step <= 8; step++) {
+        await client.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x: x + Math.round((140 * step) / 8), y: y - Math.round((36 * step) / 8), id: 1 }],
+        });
+      }
+      await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } finally {
+      await client.detach();
+    }
+  }
+  const after = await readCenter(page, testId);
+  if (Math.hypot(after.lat - before.lat, after.lng - before.lng) < 0.02) {
+    throw new Error(`${testId} ${kind} pan left the center at ${before.lat.toFixed(4)},${before.lng.toFixed(4)}`);
+  }
+  const pinAfter = await readPin(page, testId);
+  if (pinBefore == null) {
+    if (pinAfter) throw new Error(`${testId} ${kind} pan dropped a pin`);
+  } else if (
+    !pinAfter ||
+    Math.abs(pinAfter.lat - pinBefore.lat) > 0.0002 ||
+    Math.abs(pinAfter.lng - pinBefore.lng) > 0.0002
+  ) {
+    throw new Error(`${testId} ${kind} pan moved the pin`);
+  }
+}
+
 async function pickPlace(page, query, mapId) {
   const search = page.getByTestId(mapId).locator('xpath=ancestor::div[contains(@class,"map-frame")]').getByTestId('place-search');
   await search.fill(query);
@@ -176,8 +238,8 @@ async function playMatch(browser, viewport, tag, { demo }) {
     await hostPage.getByRole('group', { name: 'Timer' }).getByRole('button', { name: 'On' }).click();
     await hostPage.getByRole('group', { name: 'Timer length' }).getByRole('button', { name: '30s' }).click();
     await guestPage.getByText('30s').waitFor();
-    await hostPage.getByLabel('Custom timer seconds').fill('15');
-    await guestPage.getByText('15s').waitFor();
+    await hostPage.getByLabel('Custom timer seconds').fill('45');
+    await guestPage.getByText('45s').waitFor();
     await hostPage.locator('label.toggle', { hasText: 'Guess the owner' }).click();
     await guestPage.getByText('guess the owner').waitFor();
     await shot(hostPage, `02-lobby-${tag}`);
@@ -213,11 +275,22 @@ async function playMatch(browser, viewport, tag, { demo }) {
     await hostPage.getByText(/HEIC photo this browser couldn’t convert/).waitFor();
     await hostPage.getByTestId('month-8').click();
     await hostPage.getByTestId('year-slider').fill('2011');
+    await hostPage.getByTestId('review-map').locator('.leaflet-tile-loaded').first().waitFor({ timeout: 8000 });
+    await panMap(hostPage, 'review-map', 'touch');
+    await cycleFullscreen(hostPage, 'review-map', '', async () => {
+      await panMap(hostPage, 'review-map', 'mouse');
+    });
+    const reviewBox = await hostPage.getByTestId('review-map').boundingBox();
+    if (!reviewBox) throw new Error('review map is missing');
+    await hostPage.getByTestId('review-map').click({ position: { x: Math.min(90, reviewBox.width / 2), y: Math.min(130, reviewBox.height * 0.7) } });
+    if (!(await readPin(hostPage, 'review-map'))) throw new Error('tapping the review map did not drop a pin');
+    await panMap(hostPage, 'review-map', 'mouse');
     await pickPlace(hostPage, 'Lisbon', 'review-map');
     await hostPage.getByText('Place entered').waitFor();
     await shot(hostPage, `05-review-${tag}`);
     await cycleFullscreen(hostPage, 'review-map', `11-review-full-${tag}`, async () => {
-      await hostPage.locator('.map-full .pin-chip').waitFor();
+      await panMap(hostPage, 'review-map', 'touch');
+      await hostPage.locator('.map-full .pin-chip', { hasText: 'Lisbon' }).waitFor();
     });
     await hostPage.locator('.pin-chip', { hasText: 'Lisbon' }).waitFor();
     await hostPage.getByRole('button', { name: 'Back' }).click();
@@ -241,17 +314,29 @@ async function playMatch(browser, viewport, tag, { demo }) {
     });
     const leaked = await guestPage.locator('body').innerText();
     if (/\b2016\b/.test(leaked) || leaked.includes('Eiffel')) throw new Error('truth leaked onto the guess screen');
+    await guestPage.getByTestId('guess-map').locator('.leaflet-tile-loaded').first().waitFor({ timeout: 8000 });
+    await panMap(guestPage, 'guess-map', 'touch');
+    await guestPage.getByRole('tab', { name: 'When' }).click();
+    const yearMin = await guestPage.getByTestId('year-slider').getAttribute('min');
+    const yearMax = await guestPage.getByTestId('year-slider').getAttribute('max');
+    const yearValue = Number(await guestPage.getByTestId('year-slider').inputValue());
+    if (yearMin !== '2011') throw new Error(`Play year min is ${yearMin}, expected the earliest photo year 2011`);
+    if (Number(yearMax) < new Date().getFullYear()) throw new Error(`Play year max ${yearMax} is below the current year`);
+    if (yearValue < Number(yearMin) || yearValue > Number(yearMax)) throw new Error(`Play year ${yearValue} is outside ${yearMin}–${yearMax}`);
+    await guestPage.getByRole('tab', { name: 'Place' }).click();
     await pickPlace(guestPage, 'Lisbon', 'guess-map');
-    await guestPage.waitForTimeout(400);
+    await panMap(guestPage, 'guess-map', 'mouse');
+    await guestPage.locator('.pin-chip', { hasText: 'Lisbon' }).waitFor();
     await cycleFullscreen(guestPage, 'guess-map', `12-play-full-${tag}`, async () => {
+      await panMap(guestPage, 'guess-map', 'touch');
       await guestPage.getByTestId('fullscreen-timer').waitFor();
       await assertTap(guestPage, 'fullscreen-lock');
-      await guestPage.locator('.map-full .pin-chip').waitFor();
+      await guestPage.locator('.map-full .pin-chip', { hasText: 'Lisbon' }).waitFor();
     });
     await guestPage.locator('.pin-chip', { hasText: 'Lisbon' }).waitFor();
     await assertTap(guestPage, 'lock-guess');
     await shot(guestPage, `06-play-${tag}`);
-    await guestPage.getByText('No time').waitFor({ timeout: 20000 });
+    await guestPage.getByText('No time').waitFor({ timeout: 60000 });
     const revealText = await guestPage.locator('body').innerText();
     if (revealText.includes('No pin')) throw new Error('partial pin was not scored');
     await hostPage.getByTestId('reveal-map').waitFor();
@@ -264,7 +349,7 @@ async function playMatch(browser, viewport, tag, { demo }) {
     await assertTap(hostPage, 'next-round');
     await hostPage.getByTestId('next-round').click();
 
-    await hostPage.getByRole('button', { name: 'See results' }).waitFor({ timeout: 25000 });
+    await hostPage.getByRole('button', { name: 'See results' }).waitFor({ timeout: 70000 });
     await hostPage.getByTestId('next-round').click();
     await hostPage.getByText('takes the table').waitFor();
     await hostPage.getByText('Closest place').waitFor();

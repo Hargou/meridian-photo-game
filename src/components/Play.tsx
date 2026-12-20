@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatWhen } from '../../shared/format';
-import type { GuessInput } from '../../shared/types';
-import { NEUTRAL_WHEN } from '../lib/images';
+import type { DraftInput } from '../../shared/types';
+import { NEUTRAL_WHEN, type WhenValue } from '../lib/images';
 import { cx } from '../lib/cx';
 import { useSession } from '../session';
 import { Avatar, RoundPhoto } from './Bits';
@@ -21,49 +21,105 @@ export function Play() {
   const [lng, setLng] = useState<number | null>(null);
   const [placeName, setPlaceName] = useState('');
   const [ownerId, setOwnerId] = useState<string | null>(null);
+  const [whereTouched, setWhereTouched] = useState(false);
+  const [whenTouched, setWhenTouched] = useState(false);
   const [pending, setPending] = useState(false);
   const [zoom, setZoom] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [confirmReveal, setConfirmReveal] = useState(false);
   const roundKey = round ? `${state?.code}-${round.index}-${round.photoUrl}` : '';
+  const live = useRef({
+    send: session.send,
+    payload: null as DraftInput | null,
+    armed: false,
+    locked: false,
+  });
 
   useEffect(() => {
     if (!round) return;
     if (round.yourGuess) {
-      setWhen({
-        year: round.yourGuess.year,
-        month: round.yourGuess.month,
-        day: round.yourGuess.day,
-        hour: round.yourGuess.hour,
-        minute: round.yourGuess.minute,
-      });
-      setLat(round.yourGuess.lat);
-      setLng(round.yourGuess.lng);
-      setOwnerId(round.yourGuess.ownerId);
+      const guess = round.yourGuess;
+      setWhen(guess.year != null ? whenFrom(guess) : NEUTRAL_WHEN);
+      setLat(guess.lat);
+      setLng(guess.lng);
+      setOwnerId(guess.ownerId);
+      setWhereTouched(guess.lat != null && guess.lng != null);
+      setWhenTouched(guess.year != null);
+    } else if (round.yourDraft && (round.yourDraft.lat != null || round.yourDraft.year != null)) {
+      const draft = round.yourDraft;
+      setWhen(draft.year != null ? whenFrom(draft) : NEUTRAL_WHEN);
+      setLat(draft.lat);
+      setLng(draft.lng);
+      setOwnerId(draft.ownerId);
+      setWhereTouched(draft.lat != null && draft.lng != null);
+      setWhenTouched(draft.year != null);
+      setPlaceName('');
     } else {
       setWhen(NEUTRAL_WHEN);
       setLat(null);
       setLng(null);
       setPlaceName('');
       setOwnerId(null);
+      setWhereTouched(false);
+      setWhenTouched(false);
     }
     setPending(false);
     setTab('place');
     setConfirmReveal(false);
   }, [roundKey]);
 
+  const showWho = Boolean(state?.settings.guessOwner && round && round.ownerOptions.length > 0);
+  const locked = Boolean(round?.yourGuess);
+  const payload: DraftInput = {
+    lat: whereTouched ? lat : null,
+    lng: whereTouched ? lng : null,
+    year: whenTouched ? when.year : null,
+    month: whenTouched ? when.month : null,
+    day: whenTouched ? when.day : null,
+    hour: whenTouched ? when.hour : null,
+    minute: whenTouched ? when.minute : null,
+    ownerId: showWho ? ownerId : null,
+  };
+  live.current = {
+    send: session.send,
+    payload,
+    armed: whereTouched || whenTouched,
+    locked,
+  };
+
+  useEffect(() => {
+    if (!round?.youShouldGuess || locked) return;
+    if (!whereTouched && !whenTouched) return;
+    const remain = round.endsAt == null ? Number.POSITIVE_INFINITY : round.endsAt - (Date.now() + session.serverOffset);
+    const delay = remain < 800 ? 0 : 250;
+    const id = window.setTimeout(() => {
+      const current = live.current;
+      if (!current.armed || current.locked || !current.payload) return;
+      current.send({ type: 'draft', guess: current.payload });
+    }, delay);
+    return () => window.clearTimeout(id);
+  }, [lat, lng, when, whereTouched, whenTouched, ownerId, locked, round?.endsAt, round?.youShouldGuess, session.serverOffset, session.send]);
+
+  useEffect(() => {
+    if (!round?.endsAt || !round.youShouldGuess || locked) return;
+    const remain = round.endsAt - (Date.now() + session.serverOffset);
+    const id = window.setTimeout(() => {
+      const current = live.current;
+      if (!current.armed || current.locked || !current.payload) return;
+      current.send({ type: 'draft', guess: current.payload });
+    }, Math.max(0, remain));
+    return () => window.clearTimeout(id);
+  }, [round?.endsAt, round?.youShouldGuess, locked, session.serverOffset]);
+
   if (!state || !round) return null;
   const players = new Map(state.players.map((player) => [player.id, player]));
   const guessers = round.guesserIds.map((id) => players.get(id)).filter((player) => player != null);
-  const showWho = state.settings.guessOwner && round.ownerOptions.length > 0;
-
-  const locked = Boolean(round?.yourGuess);
+  const canLock = whereTouched || whenTouched;
 
   function lock() {
-    if (lat == null || lng == null || !round) return;
-    const guess: GuessInput = { lat, lng, ...when, ownerId: showWho ? ownerId : null };
+    if (!canLock) return;
     setPending(true);
-    session.send({ type: 'guess', guess });
+    session.send({ type: 'guess', guess: live.current.payload });
     window.setTimeout(() => setPending(false), 700);
     if (navigator.vibrate) navigator.vibrate(12);
   }
@@ -72,7 +128,12 @@ export function Play() {
     session.send({ type: 'unlock' });
   }
 
-  const summary = `${placeName || 'Pin dropped'} · ${formatWhen(when.year, when.month, when.day, when.hour, when.minute)}`;
+  const summary = [
+    whereTouched && lat != null ? placeName || 'Pin dropped' : null,
+    whenTouched ? formatWhen(when.year, when.month, when.day, when.hour, when.minute) : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <div className="play">
@@ -116,7 +177,7 @@ export function Play() {
           {locked ? (
             <div className="locked-note">
               <p className="kicker">Locked in</p>
-              <h2>{summary}</h2>
+              <h2>{summary || 'Locked in'}</h2>
               <button type="button" className="btn btn-line" onClick={undo}>
                 Undo
               </button>
@@ -149,6 +210,7 @@ export function Play() {
                       setLat(nextLat);
                       setLng(nextLng);
                       setPlaceName(name);
+                      setWhereTouched(true);
                     }}
                   />
                 )}
@@ -156,7 +218,10 @@ export function Play() {
                   <TimeControls
                     key={roundKey}
                     value={when}
-                    onChange={setWhen}
+                    onChange={(next) => {
+                      setWhen(next);
+                      setWhenTouched(true);
+                    }}
                   />
                 )}
                 {tab === 'who' && showWho && (
@@ -176,8 +241,8 @@ export function Play() {
                 )}
               </div>
               <div className="dock-action">
-                <button type="button" data-testid="lock-guess" className="btn btn-primary" disabled={pending || lat == null || lng == null} onClick={lock}>
-                  {lat == null ? 'Drop a pin to lock in' : 'Lock in'}
+                <button type="button" data-testid="lock-guess" className="btn btn-primary" disabled={pending || !canLock} onClick={lock}>
+                  {canLock ? 'Lock in' : 'Place a pin or set a time'}
                 </button>
               </div>
             </>
@@ -232,6 +297,16 @@ export function Play() {
       {zoom && <Lightbox src={round.photoUrl} alt="Round photograph" onClose={() => setZoom(false)} />}
     </div>
   );
+}
+
+function whenFrom(guess: { year: number | null; month: number | null; day: number | null; hour: number | null; minute: number | null }): WhenValue {
+  return {
+    year: guess.year ?? NEUTRAL_WHEN.year,
+    month: guess.month ?? NEUTRAL_WHEN.month,
+    day: guess.day ?? NEUTRAL_WHEN.day,
+    hour: guess.hour ?? NEUTRAL_WHEN.hour,
+    minute: guess.minute ?? NEUTRAL_WHEN.minute,
+  };
 }
 
 function Timer({ endsAt, offset }: { endsAt: number | null; offset: number }) {

@@ -59,7 +59,7 @@ export function PhotoFields({
         <span className={placeBad ? 'badge bad' : 'badge good'}>{placeText}</span>
       </div>
       {dateBad && <p className="hint">No date was saved in this photo. Set one — screenshots often need this.</p>}
-      {placeBad && !dateBad && <p className="hint">No place was saved. Search for a city or drop a pin.</p>}
+      {placeBad && <p className="hint">On iPhone, tap Options → Location ON in the photo picker, or upload from the Files app.</p>}
       <TimeControls value={when} onChange={onWhen} />
       <div className="editor-map">
         <PlacePicker lat={lat} lng={lng} placeName={placeName} onChange={onPlace} allowDevice={allowDevice} testId="review-map" />
@@ -77,6 +77,7 @@ export function ReviewBatch({
   onRemove,
   onUpload,
   onDiscard,
+  onReroll,
   uploading,
   progress,
 }: {
@@ -88,6 +89,7 @@ export function ReviewBatch({
   onRemove: (id: string) => void;
   onUpload: () => void;
   onDiscard: () => void;
+  onReroll?: () => void;
   uploading: boolean;
   progress: string;
 }) {
@@ -147,6 +149,11 @@ export function ReviewBatch({
           />
         )}
         <div className="row-actions">
+          {current && onReroll && (
+            <button type="button" className="text-btn" onClick={onReroll} disabled={uploading}>
+              Reroll this photo
+            </button>
+          )}
           {current && (
             <button type="button" className="text-btn danger" onClick={() => onRemove(current.localId)} disabled={uploading}>
               Remove this photo

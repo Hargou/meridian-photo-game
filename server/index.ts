@@ -168,7 +168,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, game:
   }
   if (url.pathname === '/api/rooms' && req.method === 'POST') {
     const body = await readJson(req);
-    sendJson(res, 200, game.createRoom(String(body.name ?? '')));
+    sendJson(res, 200, game.createRoom(String(body.name ?? ''), body.settings != null ? { settings: body.settings } : undefined));
     return;
   }
   if (url.pathname === '/api/rooms/join' && req.method === 'POST') {

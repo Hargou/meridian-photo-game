@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { ClientState, PhotoMeta, SessionInfo, YourPhoto } from '../shared/types';
+import type { ClientState, PhotoMeta, SessionInfo, Settings, YourPhoto } from '../shared/types';
 import { api } from './lib/api';
 
 const SESSION_KEY = 'meridian.session';
@@ -18,7 +18,7 @@ interface SessionApi {
   savedName: string;
   toasts: Toast[];
   toast: (text: string) => void;
-  createRoom: (name: string) => Promise<void>;
+  createRoom: (name: string, settings?: Settings) => Promise<void>;
   joinRoom: (code: string, name: string) => Promise<void>;
   startDemo: (name: string) => Promise<void>;
   leave: () => void;
@@ -173,7 +173,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       savedName,
       toasts,
       toast,
-      createRoom: (name) => enter(() => api.createRoom(name)),
+      createRoom: (name, settings) => enter(() => api.createRoom(name, settings)),
       joinRoom: (code, name) => enter(() => api.joinRoom(code, name)),
       startDemo: (name) => enter(() => api.startDemo(name || 'Guest')),
       leave: () => leave(true),

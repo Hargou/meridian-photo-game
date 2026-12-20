@@ -1,6 +1,11 @@
 export type Phase = 'lobby' | 'round' | 'reveal' | 'final';
 export type RoundSetting = 5 | 8 | 10 | 'all';
-export type TimerSetting = 45 | 60 | 90 | 0;
+/** 0 turns the countdown off. Any other value is the round length in whole seconds. */
+export type TimerSetting = number;
+
+export const TIMER_MIN_SEC = 5;
+export const TIMER_MAX_SEC = 600;
+export const TIMER_PRESETS = [30, 45, 60, 90, 120, 180] as const;
 
 export interface Settings {
   rounds: RoundSetting;
@@ -113,16 +118,8 @@ export interface ClientState {
     lockedIds: string[];
     guesserIds: string[];
     ownerOptions: { id: string; name: string; color: string }[];
-    yourGuess: null | {
-      lat: number;
-      lng: number;
-      year: number;
-      month: number;
-      day: number;
-      hour: number;
-      minute: number;
-      ownerId: string | null;
-    };
+    yourGuess: null | DraftInput;
+    yourDraft: null | DraftInput;
   };
   reveal: null | {
     index: number;
@@ -164,6 +161,18 @@ export interface GuessInput {
   day: number;
   hour: number;
   minute: number;
+  ownerId: string | null;
+}
+
+/** A live guess. Null fields were never touched, so they must not be scored. */
+export interface DraftInput {
+  lat: number | null;
+  lng: number | null;
+  year: number | null;
+  month: number | null;
+  day: number | null;
+  hour: number | null;
+  minute: number | null;
   ownerId: string | null;
 }
 

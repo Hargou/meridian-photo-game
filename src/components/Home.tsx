@@ -1,7 +1,9 @@
 import { useState } from 'react';
+import type { Settings } from '../../shared/types';
 import { ApiError } from '../lib/api';
 import { useSession } from '../session';
 import { Mast, ScoringModal } from './Bits';
+import { TimerField } from './TimerField';
 
 export function Home() {
   const session = useSession();
@@ -11,6 +13,7 @@ export function Home() {
   const [error, setError] = useState('');
   const [pending, setPending] = useState<'create' | 'join' | 'demo' | null>(null);
   const [scoring, setScoring] = useState(false);
+  const [timerSec, setTimerSec] = useState(60);
 
   async function run(kind: 'create' | 'join' | 'demo', action: () => Promise<void>) {
     setError('');
@@ -55,7 +58,10 @@ export function Home() {
           onSubmit={(event) => {
             event.preventDefault();
             if (joining) void run('join', () => session.joinRoom(code, name.trim()));
-            else void run('create', () => session.createRoom(name.trim()));
+            else {
+              const settings: Settings = { rounds: 5, timerSec, guessOwner: false };
+              void run('create', () => session.createRoom(name.trim(), settings));
+            }
           }}
         >
           <label className="name-field">
@@ -85,6 +91,7 @@ export function Home() {
               />
             </label>
           )}
+          {!joining && <TimerField seconds={timerSec} onChange={setTimerSec} />}
           {error && <p className="form-error">{error}</p>}
           {joining ? (
             <button data-testid="join-room" className="btn btn-primary" disabled={pending !== null}>

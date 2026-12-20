@@ -254,3 +254,129 @@ test('demo starts immediately and a missing roll cannot start', async () => {
     await server.close();
   }
 });
+
+test('custom timers, an off switch, and partial guesses on timeout', async () => {
+  const server = await startServer(0);
+  const sockets: WebSocket[] = [];
+  try {
+    const created = await post(server.port, '/api/rooms', {
+      name: 'Ava',
+      settings: { rounds: 5, timerSec: 120, guessOwner: false },
+    });
+    assert.equal(created.status, 200);
+    const ava = created.data as unknown as SessionInfo;
+    const ben = (await post(server.port, '/api/rooms/join', { code: ava.code, name: 'Ben' })).data as unknown as SessionInfo;
+    for (let i = 0; i < 4; i++) await upload(server.port, ava, rome);
+
+    const avaSock = connect(server.port, ava);
+    const benSock = connect(server.port, ben);
+    sockets.push(avaSock.ws, benSock.ws);
+    await Promise.all([avaSock.ready, benSock.ready]);
+    const opened = avaSock.states.at(-1);
+    assert.equal(opened?.settings.timerSec, 120);
+    assert.equal(opened?.settings.rounds, 5);
+
+    const rejected = await post(server.port, '/api/rooms', { name: 'No', settings: { rounds: 5, timerSec: 1, guessOwner: false } });
+    assert.equal(rejected.status, 400);
+
+    avaSock.send({ type: 'settings', settings: { rounds: 5, timerSec: 2, guessOwner: false } });
+    await avaSock.until((_state, errors) => errors.some((error) => error.includes('5 and 600')));
+    assert.equal(avaSock.states.at(-1)?.settings.timerSec, 120);
+
+    avaSock.send({ type: 'settings', settings: { rounds: 5, timerSec: 30, guessOwner: false } });
+    await benSock.until((state) => state.settings.timerSec === 30);
+    avaSock.send({ type: 'start' });
+    const timed = await benSock.until((state) => state.phase === 'round' && state.round?.endsAt != null);
+    const span = (timed.round?.endsAt ?? 0) - timed.serverNow;
+    assert.ok(span > 28_000 && span <= 30_000, `expected about 30s, got ${span}`);
+
+    benSock.send({
+      type: 'draft',
+      guess: { lat: rome.lat, lng: rome.lng, year: null, month: null, day: null, hour: null, minute: null, ownerId: null },
+    });
+    const drafted = await benSock.until((state) => state.round?.yourDraft?.lat === rome.lat);
+    assert.equal(drafted.round?.yourGuess, null);
+    assert.equal(drafted.round?.lockedIds.includes(ben.playerId), false);
+    server.game.expireRound(ava.code);
+    const whereOnly = await benSock.until((state) => state.phase === 'reveal');
+    const whereGuess = whereOnly.reveal?.guesses.find((guess) => guess.playerId === ben.playerId);
+    assert.equal(whereGuess?.submitted, true);
+    assert.equal(whereGuess?.locationPoints, 5000);
+    assert.equal(whereGuess?.timePoints, 0);
+    assert.equal(whereGuess?.year, null);
+    assert.ok(whereGuess?.lat != null && Math.abs(whereGuess.lat - rome.lat) < 0.01);
+
+    avaSock.send({ type: 'next' });
+    await benSock.until((state) => state.phase === 'round' && state.round?.index === 2);
+    benSock.send({
+      type: 'draft',
+      guess: { lat: null, lng: null, year: rome.year, month: rome.month, day: rome.day, hour: rome.hour, minute: rome.minute, ownerId: null },
+    });
+    await benSock.until((state) => state.round?.yourDraft?.year === rome.year);
+    server.game.expireRound(ava.code);
+    const whenOnly = await benSock.until((state) => state.phase === 'reveal' && state.reveal?.index === 2);
+    const whenGuess = whenOnly.reveal?.guesses.find((guess) => guess.playerId === ben.playerId);
+    assert.equal(whenGuess?.locationPoints, 0);
+    assert.equal(whenGuess?.timePoints, 5000);
+    assert.equal(whenGuess?.lat, null);
+    assert.equal(whenGuess?.distanceKm, null);
+    assert.equal(whenGuess?.year, 2016);
+
+    avaSock.send({ type: 'next' });
+    await benSock.until((state) => state.phase === 'round' && state.round?.index === 3);
+    benSock.send({
+      type: 'draft',
+      guess: { lat: rome.lat, lng: rome.lng, year: rome.year, month: rome.month, day: rome.day, hour: rome.hour, minute: rome.minute, ownerId: null },
+    });
+    await benSock.until((state) => state.round?.yourDraft?.minute === rome.minute && state.round?.yourDraft?.lat === rome.lat);
+    server.game.expireRound(ava.code);
+    const both = await benSock.until((state) => state.phase === 'reveal' && state.reveal?.index === 3);
+    const bothGuess = both.reveal?.guesses.find((guess) => guess.playerId === ben.playerId);
+    assert.equal(bothGuess?.locationPoints, 5000);
+    assert.equal(bothGuess?.timePoints, 5000);
+    assert.equal(bothGuess?.total, 10000);
+
+    avaSock.send({ type: 'next' });
+    await benSock.until((state) => state.phase === 'round' && state.round?.index === 4);
+    server.game.expireRound(ava.code);
+    const none = await benSock.until((state) => state.phase === 'reveal' && state.reveal?.index === 4);
+    const missed = none.reveal?.guesses.find((guess) => guess.playerId === ben.playerId);
+    assert.equal(missed?.submitted, false);
+    assert.equal(missed?.total, 0);
+
+    const quiet = (await post(server.port, '/api/rooms', { name: 'Ava', settings: { rounds: 5, timerSec: 0, guessOwner: false } })).data as unknown as SessionInfo;
+    const nia = (await post(server.port, '/api/rooms/join', { code: quiet.code, name: 'Nia' })).data as unknown as SessionInfo;
+    const leo = (await post(server.port, '/api/rooms/join', { code: quiet.code, name: 'Leo' })).data as unknown as SessionInfo;
+    await upload(server.port, quiet, rome);
+    const host = connect(server.port, quiet);
+    const niaSock = connect(server.port, nia);
+    const leoSock = connect(server.port, leo);
+    sockets.push(host.ws, niaSock.ws, leoSock.ws);
+    await Promise.all([host.ready, niaSock.ready, leoSock.ready]);
+    assert.equal(host.states.at(-1)?.settings.timerSec, 0);
+    host.send({ type: 'start' });
+    const untimed = await niaSock.until((state) => state.phase === 'round');
+    assert.equal(untimed.round?.endsAt, null);
+    niaSock.send({
+      type: 'draft',
+      guess: { lat: rome.lat, lng: rome.lng, year: null, month: null, day: null, hour: null, minute: null, ownerId: null },
+    });
+    await niaSock.until((state) => state.round?.yourDraft?.lng === rome.lng);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal(niaSock.states.at(-1)?.phase, 'round');
+    leoSock.send({ type: 'guess', guess: { ...rome, ownerId: null } satisfies GuessInput });
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    assert.equal(leoSock.states.at(-1)?.phase, 'round', 'one lock should not end an untimed round while someone is still guessing');
+    niaSock.send({ type: 'guess', guess: { lat: rome.lat, lng: rome.lng, year: null, month: null, day: null, hour: null, minute: null, ownerId: null } });
+    const revealed = await niaSock.until((state) => state.phase === 'reveal', 3000);
+    const niaGuess = revealed.reveal?.guesses.find((guess) => guess.playerId === nia.playerId);
+    assert.equal(niaGuess?.locationPoints, 5000);
+    assert.equal(niaGuess?.timePoints, 0);
+    const leoGuess = revealed.reveal?.guesses.find((guess) => guess.playerId === leo.playerId);
+    assert.equal(leoGuess?.timePoints, 5000);
+    assert.equal(leoGuess?.locationPoints, 5000);
+  } finally {
+    for (const socket of sockets) socket.close();
+    await server.close();
+  }
+});

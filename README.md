@@ -25,12 +25,12 @@ The end-to-end script expects the app at `http://127.0.0.1:8787` (override with 
 
 ## How a round works
 
-The host picks 5, 8, 10, or all photos, a 45 / 60 / 90 second timer or no timer, and the optional owner bonus. Photos are shuffled. The person who took the photo sits that round out, unless they are the only human at the table — then it is solo practice and they guess their own pictures.
+The host picks 5, 8, 10, or all photos, a timer (30, 45, 60, 90, 120, or 180 seconds, or any length from 5 to 600 seconds) or no timer, and the optional owner bonus. The timer can be set while creating the room and changed in the lobby before the game starts. With the timer off, the round ends when every active player locks in. Photos are shuffled. The person who took the photo sits that round out, unless they are the only human at the table — then it is solo practice and they guess their own pictures.
 
-A guess is a pin, a year, a month and day, and a time of day. Place is worth up to 5,000, falling off smoothly with distance. Time is worth up to 5,000: 2,500 for the year, 1,500 for the date, 1,000 for the time of day. Naming the photographer is worth 1,000 more when that bonus is on.
+A guess is a pin, a year, a month and day, and a time of day. Place is worth up to 5,000, falling off smoothly with distance. Time is worth up to 5,000: 2,500 for the year, 1,500 for the date, 1,000 for the time of day. Naming the photographer is worth 1,000 more when that bonus is on. If the clock hits zero before Lock in, a pin that was already dropped still scores place points, and a time that was already set still scores time points. Anything left untouched scores zero.
 
 Dates and coordinates are read from the photo on the phone before upload. Screenshots and saves with no camera data get a review card: set the date, and search for a city or drop a pin. Pictures are resized in the browser and re-encoded on the server, so the file other players receive has no EXIF to peek at. The true date and pin stay on the server until the reveal.
 
-Maps use OpenStreetMap tiles. City search works from a built-in list immediately, and from Nominatim (with Photon as a fallback) when the network allows it. No API key is required.
+Maps use OpenStreetMap tiles. City search shows a few built-in hints immediately, then live results from Photon and Nominatim for any city, town, suburb, campus, or landmark. No API key is required.
 
 The five demo photographs are Creative Commons or public-domain pictures. Credits are on the results screen of a demo game.

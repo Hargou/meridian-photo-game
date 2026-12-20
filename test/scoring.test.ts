@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { circularDayDiff, circularMinuteDiff, haversineKm, locationPoints, scoreGuess, timePoints } from '../shared/scoring';
+import { circularDayDiff, circularMinuteDiff, haversineKm, locationPoints, scoreGuess, scorePartial, timePoints } from '../shared/scoring';
 
 const paris = { lat: 48.8566, lng: 2.3522 };
 const london = { lat: 51.5074, lng: -0.1278 };
@@ -65,4 +65,30 @@ test('owner bonus adds 1,000 only when it is enabled and correct', () => {
   assert.equal(wrong.total, 10000);
   const off = scoreGuess(truth, guess, { guessOwner: false, ownerId: 'ava' });
   assert.equal(off.total, 10000);
+});
+
+test('a partial guess scores only the parts that were touched', () => {
+  const truth = { ...paris, year: 2016, month: 7, day: 4, hour: 18, minute: 42 };
+  const when = { year: 2016, month: 7, day: 4, hour: 18, minute: 42 };
+  const whereOnly = scorePartial(truth, { where: paris, when: null }, { guessOwner: false, ownerId: 'ava' });
+  assert.equal(whereOnly.locationPoints, 5000);
+  assert.equal(whereOnly.timePoints, 0);
+  assert.equal(whereOnly.yearDiff, null);
+  assert.equal(whereOnly.total, 5000);
+
+  const whenOnly = scorePartial(truth, { where: null, when }, { guessOwner: false, ownerId: 'ava' });
+  assert.equal(whenOnly.locationPoints, 0);
+  assert.equal(whenOnly.distanceKm, null);
+  assert.equal(whenOnly.timePoints, 5000);
+  assert.equal(whenOnly.total, 5000);
+
+  const both = scorePartial(truth, { where: paris, when, ownerId: 'ava' }, { guessOwner: true, ownerId: 'ava' });
+  const full = scoreGuess(truth, { ...truth, ownerId: 'ava' }, { guessOwner: true, ownerId: 'ava' });
+  assert.equal(both.locationPoints, full.locationPoints);
+  assert.equal(both.timePoints, full.timePoints);
+  assert.equal(both.ownerPoints, 1000);
+  assert.equal(both.total, full.total);
+
+  const untouched = scorePartial(truth, { where: null, when: null }, { guessOwner: true, ownerId: 'ava' });
+  assert.equal(untouched.total, 0);
 });

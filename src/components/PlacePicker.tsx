@@ -33,6 +33,7 @@ export function PlacePicker({
   const [fly, setFly] = useState<{ lat: number; lng: number; zoom: number; token: number } | null>(null);
   const [locating, setLocating] = useState(false);
   const [locError, setLocError] = useState('');
+  const [searching, setSearching] = useState(false);
   const requestId = useRef(0);
   const token = useRef(1);
 
@@ -40,10 +41,12 @@ export function PlacePicker({
     const q = query.trim();
     if (q.length < 2) {
       setResults([]);
+      setSearching(false);
       return;
     }
-    const local = searchPlaces(q).map((place) => ({ name: place.name, lat: place.lat, lng: place.lng }));
+    const local = searchPlaces(q, 4).map((place) => ({ name: place.name, lat: place.lat, lng: place.lng }));
     setResults(local);
+    setSearching(true);
     const id = ++requestId.current;
     const timer = window.setTimeout(() => {
       void api
@@ -51,11 +54,13 @@ export function PlacePicker({
         .then((data) => {
           if (requestId.current !== id) return;
           setResults(mergePlaces(local, data.results));
+          setSearching(false);
         })
         .catch(() => {
-          /* The built-in list still works if the network search is quiet. */
+          if (requestId.current !== id) return;
+          setSearching(false);
         });
-    }, 280);
+    }, 250);
     return () => window.clearTimeout(timer);
   }, [query]);
 
@@ -134,16 +139,21 @@ export function PlacePicker({
           }}
           onFocus={() => setOpen(true)}
         />
-        {open && results.length > 0 && (
-          <ul className="map-results">
-            {results.map((hit) => (
-              <li key={`${hit.name}-${hit.lat}`}>
-                <button type="button" onClick={() => choose(hit)}>
-                  {hit.name}
-                </button>
-              </li>
-            ))}
-          </ul>
+        {open && (searching || results.length > 0) && (
+          <div className="map-results">
+            {searching && <p className="map-status">Searching places…</p>}
+            {results.length > 0 && (
+              <ul>
+                {results.map((hit) => (
+                  <li key={`${hit.name}-${hit.lat}`}>
+                    <button type="button" onClick={() => choose(hit)}>
+                      {hit.name}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         )}
       </form>
       {lat == null && <p className="map-hint">Tap the map to drop a pin</p>}
@@ -158,11 +168,20 @@ export function PlacePicker({
   );
 }
 
+function lead(name: string): string {
+  return name.split(',')[0]?.trim().toLowerCase() ?? '';
+}
+
 function mergePlaces(local: Hit[], remote: Hit[]): Hit[] {
-  const merged: Hit[] = local.map((place) => ({ name: place.name, lat: place.lat, lng: place.lng }));
+  const merged: Hit[] = [];
   for (const hit of remote) {
-    const duplicate = merged.some((place) => haversineKm(place, hit) < 20);
+    if (!Number.isFinite(hit.lat) || !Number.isFinite(hit.lng) || !hit.name) continue;
+    const duplicate = merged.some((place) => haversineKm(place, hit) < 12 && (lead(place.name) === lead(hit.name) || haversineKm(place, hit) < 1.5));
     if (!duplicate) merged.push(hit);
   }
-  return merged.slice(0, 6);
+  for (const hit of local) {
+    const duplicate = merged.some((place) => haversineKm(place, hit) < 25);
+    if (!duplicate) merged.push(hit);
+  }
+  return merged.slice(0, 8);
 }

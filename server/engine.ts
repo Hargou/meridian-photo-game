@@ -1,11 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import type { WebSocket } from 'ws';
-import { daysInMonth, scoreGuess } from '../shared/scoring';
-import { PLAYER_COLORS } from '../shared/types';
+import { daysInMonth, scorePartial } from '../shared/scoring';
+import { PLAYER_COLORS, TIMER_MAX_SEC, TIMER_MIN_SEC } from '../shared/types';
 import type {
   ClientState,
   Credit,
-  GuessInput,
+  DraftInput,
   GuessView,
   Phase,
   PhotoMeta,
@@ -15,7 +15,6 @@ import type {
   SessionInfo,
   Settings,
   Standing,
-  TimerSetting,
   YourPhoto,
 } from '../shared/types';
 import { loadDemoSeeds } from './demo';
@@ -27,6 +26,7 @@ const MAX_PHOTOS_PER_PLAYER = 15;
 const MAX_PHOTOS_PER_ROOM = 80;
 const MAX_ROOMS = 300;
 const BOT_COLOR = '#4a453c';
+const TIMER_GRACE_MS = 600;
 
 interface Member {
   id: string;
@@ -70,7 +70,8 @@ interface Room {
   roundIndex: number;
   roundEndsAt: number | null;
   revealAt: number | null;
-  guesses: Map<string, GuessInput>;
+  guesses: Map<string, DraftInput>;
+  drafts: Map<string, DraftInput>;
   history: PlayedRound[];
   reveal: PlayedRound | null;
   activeIds: string[];
@@ -162,15 +163,63 @@ function parseSettings(input: unknown): Settings {
   if (rounds !== 5 && rounds !== 8 && rounds !== 10 && rounds !== 'all') {
     throw new GameError(400, 'Choose 5, 8, 10, or all rounds.');
   }
-  const timerSec = raw.timerSec;
-  if (timerSec !== 45 && timerSec !== 60 && timerSec !== 90 && timerSec !== 0) {
-    throw new GameError(400, 'Choose a 45, 60, or 90 second timer, or no timer.');
-  }
   return {
     rounds: rounds as RoundSetting,
-    timerSec: timerSec as TimerSetting,
+    timerSec: parseTimer(raw.timerSec),
     guessOwner: Boolean(raw.guessOwner),
   };
+}
+
+function parseTimer(value: unknown): number {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN;
+  if (!Number.isInteger(n)) throw new GameError(400, 'Enter the timer in whole seconds, or turn it off.');
+  if (n === 0) return 0;
+  if (n < TIMER_MIN_SEC || n > TIMER_MAX_SEC) {
+    throw new GameError(400, `Set the timer between ${TIMER_MIN_SEC} and ${TIMER_MAX_SEC} seconds, or turn it off.`);
+  }
+  return n;
+}
+
+function draftWhere(draft: DraftInput): { lat: number; lng: number } | null {
+  if (draft.lat == null || draft.lng == null) return null;
+  return { lat: draft.lat, lng: draft.lng };
+}
+
+function draftWhen(draft: DraftInput): { year: number; month: number; day: number; hour: number; minute: number } | null {
+  if (draft.year == null || draft.month == null || draft.day == null || draft.hour == null || draft.minute == null) return null;
+  return { year: draft.year, month: draft.month, day: draft.day, hour: draft.hour, minute: draft.minute };
+}
+
+function parseDraft(input: unknown, room: Room, playerId: string): DraftInput {
+  const raw = (input ?? {}) as Record<string, unknown>;
+  let lat: number | null = null;
+  let lng: number | null = null;
+  if (raw.lat != null || raw.lng != null) {
+    lat = asLat(raw.lat);
+    lng = asLng(raw.lng);
+  }
+  let year: number | null = null;
+  let month: number | null = null;
+  let day: number | null = null;
+  let hour: number | null = null;
+  let minute: number | null = null;
+  const timePresent = ['year', 'month', 'day', 'hour', 'minute'].some((key) => raw[key] != null);
+  if (timePresent) {
+    year = asInt(raw.year, 1850, 2035, 'Year');
+    month = asInt(raw.month, 1, 12, 'Month');
+    day = asInt(raw.day, 1, 31, 'Day');
+    hour = asInt(raw.hour, 0, 23, 'Hour');
+    minute = asInt(raw.minute, 0, 59, 'Minute');
+    const maxDay = daysInMonth(year, month);
+    if (day > maxDay) day = maxDay;
+  }
+  let ownerId: string | null = null;
+  if (room.settings.guessOwner && raw.ownerId) {
+    ownerId = String(raw.ownerId);
+    if (ownerId === playerId) throw new GameError(400, 'You did not take this one.');
+    if (!room.players.has(ownerId)) throw new GameError(400, 'Pick a player at the table.');
+  }
+  return { lat, lng, year, month, day, hour, minute, ownerId };
 }
 
 function assertToken(token: string) {
@@ -194,7 +243,7 @@ export class Game {
     this.photoIndex.clear();
   }
 
-  createRoom(name: string, options?: { demo?: boolean; settings?: Settings }): SessionInfo {
+  createRoom(name: string, options?: { demo?: boolean; settings?: unknown }): SessionInfo {
     if (this.rooms.size >= MAX_ROOMS) {
       throw new GameError(503, 'The server is full of rooms. Try again in a little while.');
     }
@@ -214,7 +263,7 @@ export class Game {
       hostId: player.id,
       demo: Boolean(options?.demo),
       phase: 'lobby',
-      settings: options?.settings ?? { rounds: 5, timerSec: 60, guessOwner: false },
+      settings: options?.settings == null ? { rounds: 5, timerSec: 60, guessOwner: false } : parseSettings(options.settings),
       players: new Map([[player.id, player]]),
       photos: new Map(),
       deck: [],
@@ -222,6 +271,7 @@ export class Game {
       roundEndsAt: null,
       revealAt: null,
       guesses: new Map(),
+      drafts: new Map(),
       history: [],
       reveal: null,
       activeIds: [],
@@ -360,6 +410,9 @@ export class Game {
       case 'guess':
         this.guess(room, player, message.guess);
         break;
+      case 'draft':
+        this.draft(room, player, message.guess);
+        break;
       case 'unlock':
         this.unlock(room, player);
         break;
@@ -407,6 +460,7 @@ export class Game {
   private beginRound(room: Room) {
     room.phase = 'round';
     room.guesses.clear();
+    room.drafts.clear();
     room.reveal = null;
     this.armTimer(room);
     this.broadcast(room);
@@ -421,37 +475,28 @@ export class Game {
 
   private guess(room: Room, player: Member, input: unknown) {
     if (room.phase !== 'round') throw new GameError(400, 'This round is already over.');
-    if (room.roundEndsAt && Date.now() >= room.roundEndsAt) {
-      this.finishRound(room);
-      throw new GameError(400, 'Time is up.');
-    }
     const photo = this.currentPhoto(room);
     if (!photo) throw new GameError(400, 'This round is already over.');
     const guessers = this.guesserIds(room, photo);
     if (!guessers.includes(player.id)) throw new GameError(400, 'Sit this one out — it’s your photo.');
-    const raw = (input ?? {}) as Record<string, unknown>;
-    let ownerId: string | null = null;
-    if (raw.ownerId) {
-      ownerId = String(raw.ownerId);
-      if (ownerId === player.id) throw new GameError(400, 'You did not take this one.');
-      if (!room.players.has(ownerId)) throw new GameError(400, 'Pick a player at the table.');
-    }
-    if (!room.settings.guessOwner) ownerId = null;
-    const guess: GuessInput = {
-      lat: asLat(raw.lat),
-      lng: asLng(raw.lng),
-      year: asInt(raw.year, 1850, 2035, 'Year'),
-      month: asInt(raw.month, 1, 12, 'Month'),
-      day: asInt(raw.day, 1, 31, 'Day'),
-      hour: asInt(raw.hour, 0, 23, 'Hour'),
-      minute: asInt(raw.minute, 0, 59, 'Minute'),
-      ownerId,
-    };
-    const maxDay = daysInMonth(guess.year, guess.month);
-    if (guess.day > maxDay) guess.day = maxDay;
-    room.guesses.set(player.id, guess);
+    const draft = parseDraft(input, room, player.id);
+    if (!draftWhere(draft) && !draftWhen(draft)) throw new GameError(400, 'Drop a pin or set a time first.');
+    room.guesses.set(player.id, draft);
+    room.drafts.set(player.id, draft);
     this.broadcast(room);
     this.maybeAutoReveal(room);
+  }
+
+  private draft(room: Room, player: Member, input: unknown) {
+    if (room.phase !== 'round') return;
+    const photo = this.currentPhoto(room);
+    if (!photo) return;
+    if (!this.guesserIds(room, photo).includes(player.id)) return;
+    if (room.guesses.has(player.id)) return;
+    const draft = parseDraft(input, room, player.id);
+    if (!draftWhere(draft) && !draftWhen(draft) && !draft.ownerId) room.drafts.delete(player.id);
+    else room.drafts.set(player.id, draft);
+    this.broadcast(room);
   }
 
   private unlock(room: Room, player: Member) {
@@ -498,6 +543,7 @@ export class Game {
     room.roundEndsAt = null;
     room.revealAt = null;
     room.guesses.clear();
+    room.drafts.clear();
     for (const member of room.players.values()) member.score = 0;
     this.clearTimers(room);
     this.broadcast(room);
@@ -516,12 +562,14 @@ export class Game {
     for (const id of this.guesserIds(room, photo)) {
       const guesser = room.players.get(id);
       if (!guesser) continue;
-      const guess = room.guesses.get(id);
-      if (!guess) {
+      const guess = room.guesses.get(id) ?? room.drafts.get(id);
+      const where = guess ? draftWhere(guess) : null;
+      const when = guess ? draftWhen(guess) : null;
+      if (!guess || (!where && !when)) {
         views.push(this.blankGuess(guesser));
         continue;
       }
-      const scored = scoreGuess({ ...photo.meta }, guess, {
+      const scored = scorePartial(photo.meta, { where, when, ownerId: guess.ownerId }, {
         guessOwner: room.settings.guessOwner,
         ownerId: photo.ownerId,
       });
@@ -532,13 +580,13 @@ export class Game {
         name: guesser.name,
         color: guesser.color,
         submitted: true,
-        lat: guess.lat,
-        lng: guess.lng,
-        year: guess.year,
-        month: guess.month,
-        day: guess.day,
-        hour: guess.hour,
-        minute: guess.minute,
+        lat: where?.lat ?? null,
+        lng: where?.lng ?? null,
+        year: when?.year ?? null,
+        month: when?.month ?? null,
+        day: when?.day ?? null,
+        hour: when?.hour ?? null,
+        minute: when?.minute ?? null,
         ownerGuessId: guess.ownerId,
         ownerGuessName: owner?.name ?? null,
         distanceKm: scored.distanceKm,
@@ -563,6 +611,7 @@ export class Game {
     room.phase = 'reveal';
     room.revealAt = Date.now();
     room.guesses.clear();
+    room.drafts.clear();
     room.roundEndsAt = null;
     this.broadcast(room);
   }
@@ -597,8 +646,9 @@ export class Game {
       room.roundEndsAt = null;
       return;
     }
-    room.roundEndsAt = Date.now() + room.settings.timerSec * 1000;
-    room.roundTimer = later(room.settings.timerSec * 1000, () => this.finishRound(room));
+    const ms = room.settings.timerSec * 1000;
+    room.roundEndsAt = Date.now() + ms;
+    room.roundTimer = later(ms + TIMER_GRACE_MS, () => this.finishRound(room));
   }
 
   private clearTimers(room: Room) {
@@ -668,8 +718,8 @@ export class Game {
     let time: (NonNullable<NonNullable<ClientState['final']>['closestTime']> & { timePoints: number }) | null = null;
     for (const round of room.history) {
       for (const guess of round.guesses) {
-        if (!guess.submitted || guess.distanceKm == null) continue;
-        if (!place || guess.distanceKm < place.distanceKm) {
+        if (!guess.submitted) continue;
+        if (guess.distanceKm != null && (!place || guess.distanceKm < place.distanceKm)) {
           place = {
             playerId: guess.playerId,
             name: guess.name,
@@ -679,7 +729,6 @@ export class Game {
           };
         }
         if (
-          guess.timePoints != null &&
           guess.yearDiff != null &&
           guess.dayDiff != null &&
           guess.minuteDiff != null &&
@@ -748,6 +797,7 @@ export class Game {
               guesserIds: guessers,
               ownerOptions: this.ownerOptions(room),
               yourGuess,
+              yourDraft: room.drafts.get(player.id) ?? null,
             }
           : null,
       reveal:

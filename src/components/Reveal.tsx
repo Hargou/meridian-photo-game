@@ -134,7 +134,7 @@ function Breakdown({ guess, ownerOn }: { guess: GuessView; ownerOn: boolean }) {
         <dd>
           <span>{formatPoints(guess.locationPoints)}</span>
           <Meter value={guess.locationPoints} max={5000} />
-          <small>{guess.distanceKm == null ? '' : formatDistance(guess.distanceKm)}</small>
+          <small>{guess.distanceKm == null ? 'No pin' : formatDistance(guess.distanceKm)}</small>
         </dd>
       </div>
       <div>
@@ -144,7 +144,7 @@ function Breakdown({ guess, ownerOn }: { guess: GuessView; ownerOn: boolean }) {
           <Meter value={guess.timePoints} max={5000} />
           <small>
             {guess.year == null
-              ? ''
+              ? 'No time'
               : `${formatWhen(guess.year, guess.month ?? 1, guess.day ?? 1, guess.hour ?? 0, guess.minute ?? 0)} · ${formatTimeGap(guess.yearDiff ?? 0, guess.dayDiff ?? 0, guess.minuteDiff ?? 0)}`}
           </small>
         </dd>

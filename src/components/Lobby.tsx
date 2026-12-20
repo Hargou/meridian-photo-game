@@ -1,25 +1,38 @@
 import { useEffect, useRef, useState } from 'react';
-import type { RoundSetting, Settings, TimerSetting, YourPhoto } from '../../shared/types';
+import type { RoundSetting, Settings, YourPhoto } from '../../shared/types';
+import { readExif } from '../../shared/exif';
+import { drawSmart, slotCount } from '../../shared/roulette';
 import { ApiError } from '../lib/api';
-import { preparePhoto, releaseDrafts, sample, type DraftPhoto } from '../lib/images';
+import { preparePhoto, releaseDrafts, type DraftPhoto } from '../lib/images';
 import { useSession } from '../session';
 import { Avatar, Mast, ScoringModal } from './Bits';
 import { dateReady, EditServerPhoto, placeReady, ReviewBatch } from './Review';
+import { TimerField } from './TimerField';
 
 const ROUNDS: RoundSetting[] = [5, 8, 10, 'all'];
-const TIMERS: { value: TimerSetting; label: string }[] = [
-  { value: 45, label: '45s' },
-  { value: 60, label: '60s' },
-  { value: 90, label: '90s' },
-  { value: 0, label: 'None' },
-];
+const ACCEPT = 'image/*,image/heic,image/heif,.heic,.heif';
+const IOS_TIP = 'On iPhone, tap Options → Location ON in the photo picker, or upload from the Files app.';
+const SCAN_CAP = 120;
+
+interface Scanned {
+  id: string;
+  file: File;
+  hasDate: boolean;
+  hasGps: boolean;
+}
 
 export function Lobby() {
   const session = useSession();
   const state = session.state;
   const inputRef = useRef<HTMLInputElement>(null);
+  const rouletteRef = useRef<HTMLInputElement>(null);
+  const folderRef = useRef<HTMLInputElement>(null);
+  const poolRef = useRef<Scanned[]>([]);
   const [chooser, setChooser] = useState<File[] | null>(null);
-  const [processing, setProcessing] = useState<{ done: number; total: number } | null>(null);
+  const [processing, setProcessing] = useState<{ done: number; total: number; phase: 'scan' | 'prepare' | 'upload' } | null>(null);
+  const [blind, setBlind] = useState(true);
+  const [gpsMiss, setGpsMiss] = useState(false);
+  const [canReroll, setCanReroll] = useState(false);
   const [drafts, setDrafts] = useState<DraftPhoto[] | null>(null);
   const [failures, setFailures] = useState<{ name: string; error: string }[]>([]);
   const [selected, setSelected] = useState('');
@@ -48,13 +61,38 @@ export function Lobby() {
     setDrafts(null);
     setFailures([]);
     setChooser(null);
+    setCanReroll(false);
+    poolRef.current = [];
     session.send({ type: 'activity', activity: null });
+  }
+
+  async function uploadList(items: DraftPhoto[]): Promise<DraftPhoto[]> {
+    const leftover: DraftPhoto[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const draft = items[i];
+      setProcessing({ done: i, total: items.length, phase: 'upload' });
+      try {
+        await session.uploadPhoto(draft.blob, {
+          ...draft.when,
+          lat: draft.lat!,
+          lng: draft.lng!,
+          placeName: draft.placeName,
+        });
+        URL.revokeObjectURL(draft.previewUrl);
+      } catch (error) {
+        leftover.push(draft);
+        session.toast(error instanceof ApiError ? error.message : 'A photo didn’t upload.');
+      }
+    }
+    return leftover;
   }
 
   async function processFiles(files: File[]) {
     setChooser(null);
+    setCanReroll(false);
+    poolRef.current = [];
     const queue = files.slice(0, 40);
-    setProcessing({ done: 0, total: queue.length });
+    setProcessing({ done: 0, total: queue.length, phase: 'prepare' });
     session.send({ type: 'activity', activity: 'adding photos' });
     const next: DraftPhoto[] = [];
     const failed: { name: string; error: string }[] = [];
@@ -64,7 +102,7 @@ export function Lobby() {
       } catch (error) {
         failed.push({ name: queue[i].name, error: error instanceof Error ? error.message : 'Could not read that photo.' });
       }
-      setProcessing({ done: i + 1, total: queue.length });
+      setProcessing({ done: i + 1, total: queue.length, phase: 'prepare' });
       await new Promise((resolve) => setTimeout(resolve, 16));
     }
     session.send({ type: 'activity', activity: null });
@@ -76,12 +114,140 @@ export function Lobby() {
     }
     setDrafts(next);
     setFailures(failed);
+    setGpsMiss(next.some((draft) => !draft.gpsFromExif));
     const needs = next.find((draft) => !(dateReady(draft) && placeReady(draft)));
     setSelected((needs ?? next[0]).localId);
   }
 
+  async function scanFile(file: File, index: number): Promise<Scanned> {
+    try {
+      const found = await readExif(file);
+      return {
+        id: `${index}:${file.name}:${file.size}:${file.lastModified}`,
+        file,
+        hasDate: found.year != null && found.month != null && found.day != null && found.hour != null && found.minute != null,
+        hasGps: found.lat != null && found.lng != null,
+      };
+    } catch {
+      return { id: `${index}:${file.name}:${file.size}`, file, hasDate: false, hasGps: false };
+    }
+  }
+
+  async function runRoulette(files: File[], count: number, surprise: boolean) {
+    setChooser(null);
+    const images = imageFiles(files).slice(0, SCAN_CAP);
+    if (!images.length) {
+      session.toast('Choose photos from your camera roll.');
+      return;
+    }
+    if (files.length > SCAN_CAP) session.toast(`Scanning the first ${SCAN_CAP} photos.`);
+    if (count < 1) {
+      session.toast('This roll is full.');
+      return;
+    }
+    setProcessing({ done: 0, total: images.length, phase: 'scan' });
+    session.send({ type: 'activity', activity: 'adding photos' });
+    const scanned: Scanned[] = [];
+    for (let i = 0; i < images.length; i++) {
+      scanned.push(await scanFile(images[i], i));
+      setProcessing({ done: i + 1, total: images.length, phase: 'scan' });
+    }
+    const winners = drawSmart(scanned, count);
+    const winnerIds = new Set(winners.map((item) => item.id));
+    poolRef.current = scanned.filter((item) => !winnerIds.has(item.id));
+    const prepared: DraftPhoto[] = [];
+    const failed: { name: string; error: string }[] = [];
+    const queue = [...winners];
+    setProcessing({ done: 0, total: Math.max(1, queue.length), phase: 'prepare' });
+    let preparedCount = 0;
+    while (queue.length && prepared.length < count) {
+      const item = queue.shift();
+      if (!item) break;
+      try {
+        prepared.push(await preparePhoto(item.file));
+      } catch (error) {
+        failed.push({ name: item.file.name, error: error instanceof Error ? error.message : 'Could not read that photo.' });
+        const extra = drawSmart(poolRef.current, 1)[0];
+        if (extra) {
+          poolRef.current = poolRef.current.filter((candidate) => candidate.id !== extra.id);
+          queue.push(extra);
+        }
+      }
+      preparedCount += 1;
+      setProcessing({ done: preparedCount, total: Math.max(preparedCount, count), phase: 'prepare' });
+    }
+    session.send({ type: 'activity', activity: null });
+    if (!prepared.length) {
+      setProcessing(null);
+      setCanReroll(false);
+      session.toast(failed[0]?.error || 'None of those photos could be read.');
+      setFailures(failed);
+      return;
+    }
+    setGpsMiss(prepared.some((draft) => !draft.gpsFromExif));
+    setCanReroll(true);
+    const complete = prepared.filter((draft) => dateReady(draft) && placeReady(draft));
+    const incomplete = prepared.filter((draft) => !(dateReady(draft) && placeReady(draft)));
+    if (surprise && complete.length) {
+      const leftover = await uploadList(complete);
+      const review = [...leftover, ...incomplete];
+      setProcessing(null);
+      setFailures(failed);
+      if (!review.length) {
+        setDrafts(null);
+        setCanReroll(poolRef.current.length > 0);
+        return;
+      }
+      setDrafts(review);
+      setSelected(review.find((draft) => !(dateReady(draft) && placeReady(draft)))?.localId ?? review[0].localId);
+      return;
+    }
+    setProcessing(null);
+    setDrafts(prepared);
+    setFailures(failed);
+    setSelected((incomplete[0] ?? prepared[0]).localId);
+  }
+
+  async function reroll(localId: string) {
+    const next = drawSmart(poolRef.current, 1)[0];
+    if (!next) {
+      session.toast('No more photos left in that batch.');
+      return;
+    }
+    poolRef.current = poolRef.current.filter((item) => item.id !== next.id);
+    const current = draftsRef.current ?? [];
+    const previous = current.find((draft) => draft.localId === localId);
+    setProcessing({ done: 0, total: 1, phase: 'prepare' });
+    try {
+      const draft = await preparePhoto(next.file);
+      if (previous) URL.revokeObjectURL(previous.previewUrl);
+      const without = current.filter((item) => item.localId !== localId);
+      if (!draft.gpsFromExif) setGpsMiss(true);
+      if (blind && dateReady(draft) && placeReady(draft)) {
+        const leftover = await uploadList([draft]);
+        setProcessing(null);
+        const nextDrafts = [...without, ...leftover];
+        if (!nextDrafts.length) {
+          setDrafts(null);
+          setFailures([]);
+          return;
+        }
+        setDrafts(nextDrafts);
+        setSelected(nextDrafts[0].localId);
+        return;
+      }
+      setProcessing(null);
+      const nextDrafts = [...without, draft];
+      setDrafts(nextDrafts);
+      setSelected(draft.localId);
+    } catch (error) {
+      setProcessing(null);
+      session.toast(error instanceof Error ? error.message : 'Could not read that photo.');
+    }
+  }
+
   function takeFiles(list: FileList | File[]) {
-    const files = [...list].filter((file) => file.type.startsWith('image/') || /\.(heic|heif|jpe?g|png|webp)$/i.test(file.name));
+    const files = imageFiles(list);
     if (!files.length) {
       session.toast('Choose photos from your camera roll.');
       return;
@@ -150,7 +316,9 @@ export function Lobby() {
     return (
       <div className="screen center-stage">
         <p className="kicker">Camera roll</p>
-        <h1 className="title">Reading photos</h1>
+        <h1 className="title">
+          {processing.phase === 'scan' ? 'Scanning the roll' : processing.phase === 'upload' ? 'Adding photos' : 'Preparing photos'}
+        </h1>
         <p className="lede">
           {processing.done} of {processing.total}
         </p>
@@ -177,7 +345,7 @@ export function Lobby() {
           <p className="lede">Play a random handful, or keep the whole batch. The rest stay on your phone.</p>
           <div className="stack">
             {options.map((count) => (
-              <button key={count} type="button" className="btn btn-line" onClick={() => void processFiles(sample(chooser, count))}>
+              <button key={count} type="button" className="btn btn-line" onClick={() => void runRoulette(chooser, count, false)}>
                 Pick {count} at random
               </button>
             ))}
@@ -210,6 +378,7 @@ export function Lobby() {
         }}
         onUpload={() => void uploadReady()}
         onDiscard={discard}
+        onReroll={canReroll ? () => void reroll(selected) : undefined}
         uploading={uploading}
         progress={progress}
       />
@@ -333,14 +502,7 @@ export function Lobby() {
                   </button>
                 ))}
               </div>
-              <p className="seg-label">Timer</p>
-              <div className="seg" role="group" aria-label="Timer">
-                {TIMERS.map((timer) => (
-                  <button key={timer.value} type="button" aria-pressed={state.settings.timerSec === timer.value} onClick={() => patch({ timerSec: timer.value })}>
-                    {timer.label}
-                  </button>
-                ))}
-              </div>
+              <TimerField seconds={state.settings.timerSec} onChange={(timerSec) => patch({ timerSec })} />
               <label className="toggle">
                 <input type="checkbox" checked={state.settings.guessOwner} onChange={(event) => patch({ guessOwner: event.target.checked })} />
                 <span>
@@ -366,6 +528,30 @@ export function Lobby() {
           <p className="lede">Other players see the photo during the round — never the date or the pin.</p>
           <button
             type="button"
+            className="btn btn-primary"
+            disabled={slotCount(state.settings.rounds, state.yourPhotos.length) < 1}
+            onClick={() => rouletteRef.current?.click()}
+          >
+            Photo Roulette
+          </button>
+          <p className="fine roll-note">
+            {slotCount(state.settings.rounds, state.yourPhotos.length) < 1
+              ? 'This roll is full.'
+              : `Select 10 or more. We’ll draw ${slotCount(state.settings.rounds, state.yourPhotos.length)} at random, preferring photos that already have a date and a place.`}
+          </p>
+          <label className="toggle">
+            <input type="checkbox" checked={blind} onChange={(event) => setBlind(event.target.checked)} />
+            <span>
+              <strong>Surprise draw</strong>
+              <small>If every drawn photo already has a date and a place, it goes straight onto the roll.</small>
+            </span>
+          </label>
+          <button type="button" className="text-btn" onClick={() => folderRef.current?.click()}>
+            Choose a folder
+          </button>
+          {gpsMiss && <p className="ios-tip">{IOS_TIP}</p>}
+          <button
+            type="button"
             className={dragOver ? 'drop over' : 'drop'}
             onClick={() => inputRef.current?.click()}
             onDragOver={(event) => {
@@ -387,10 +573,33 @@ export function Lobby() {
             data-testid="photo-input"
             className="sr"
             type="file"
-            accept="image/*,.heic,.heif"
+            accept={ACCEPT}
             multiple
             onChange={(event) => {
               if (event.target.files) takeFiles(event.target.files);
+              event.target.value = '';
+            }}
+          />
+          <input
+            ref={rouletteRef}
+            className="sr"
+            type="file"
+            accept={ACCEPT}
+            multiple
+            onChange={(event) => {
+              if (event.target.files) void runRoulette([...event.target.files], slotCount(state.settings.rounds, state.yourPhotos.length), blind);
+              event.target.value = '';
+            }}
+          />
+          <input
+            ref={folderRef}
+            className="sr"
+            type="file"
+            accept={ACCEPT}
+            multiple
+            webkitdirectory=""
+            onChange={(event) => {
+              if (event.target.files) void runRoulette([...event.target.files], slotCount(state.settings.rounds, state.yourPhotos.length), blind);
               event.target.value = '';
             }}
           />
@@ -434,4 +643,8 @@ export function Lobby() {
       <ScoringModal open={scoring} onClose={() => setScoring(false)} />
     </div>
   );
+}
+
+function imageFiles(list: FileList | File[]): File[] {
+  return [...list].filter((file) => file.type.startsWith('image/') || /\.(heic|heif|jpe?g|png|webp)$/i.test(file.name));
 }

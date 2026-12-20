@@ -153,7 +153,7 @@ async function main() {
     await hostPage.getByText('Ben').waitFor();
     await shot(hostPage, '08-lobby-two-mobile');
 
-    await hostPage.getByRole('group', { name: 'Timer' }).getByRole('button', { name: 'None' }).click();
+    await hostPage.getByRole('group', { name: 'Timer' }).getByRole('button', { name: 'Off' }).click();
     await hostPage.locator('.toggle').click();
     await guestPage.getByText('no timer').waitFor();
     await guestPage.getByText('guess the owner').waitFor();

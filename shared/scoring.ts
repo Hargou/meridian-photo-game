@@ -124,3 +124,37 @@ export function scoreGuess(
     total: place + time.timePoints + ownerPoints,
   };
 }
+
+export interface PartialScore {
+  distanceKm: number | null;
+  locationPoints: number;
+  yearDiff: number | null;
+  dayDiff: number | null;
+  minuteDiff: number | null;
+  timePoints: number;
+  ownerPoints: number;
+  total: number;
+}
+
+/** Score only the parts the player actually set. An untouched clock or an empty map is zero, not a default. */
+export function scorePartial(
+  truth: When & Where,
+  guess: { where: Where | null; when: When | null; ownerId?: string | null },
+  options: { guessOwner: boolean; ownerId: string },
+): PartialScore {
+  const distanceKm = guess.where ? haversineKm(truth, guess.where) : null;
+  const place = distanceKm == null ? 0 : locationPoints(distanceKm);
+  const time = guess.when ? timePoints(truth, guess.when) : null;
+  const ownerPoints = options.guessOwner && guess.ownerId && guess.ownerId === options.ownerId ? 1000 : 0;
+  const timePointsValue = time?.timePoints ?? 0;
+  return {
+    distanceKm,
+    locationPoints: place,
+    yearDiff: time?.yearDiff ?? null,
+    dayDiff: time?.dayDiff ?? null,
+    minuteDiff: time?.minuteDiff ?? null,
+    timePoints: timePointsValue,
+    ownerPoints,
+    total: place + timePointsValue + ownerPoints,
+  };
+}

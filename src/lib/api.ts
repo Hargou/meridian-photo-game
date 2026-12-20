@@ -1,4 +1,4 @@
-import type { PhotoMeta, SessionInfo, YourPhoto } from '../../shared/types';
+import type { PhotoMeta, SessionInfo, Settings, YourPhoto } from '../../shared/types';
 
 export class ApiError extends Error {
   status: number;
@@ -47,7 +47,7 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 }
 
 export const api = {
-  createRoom: (name: string) => request<SessionInfo>('/api/rooms', { body: { name } }),
+  createRoom: (name: string, settings?: Settings) => request<SessionInfo>('/api/rooms', { body: { name, settings } }),
   joinRoom: (code: string, name: string) => request<SessionInfo>('/api/rooms/join', { body: { code, name } }),
   startDemo: (name: string) => request<SessionInfo>('/api/demo', { body: { name } }),
   geocode: (q: string) => request<{ results: { name: string; lat: number; lng: number }[] }>(`/api/geocode?q=${encodeURIComponent(q)}`),

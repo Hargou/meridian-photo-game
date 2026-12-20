@@ -1,0 +1,79 @@
+{
+  "photos": [
+    {
+      "file": "01.jpg",
+      "title": "Woman looking through viewfinder (Unsplash)",
+      "author": "Drew Coffman",
+      "license": "CC0",
+      "source": "https://commons.wikimedia.org/wiki/File%3AWoman_looking_through_viewfinder_(Unsplash).jpg",
+      "placeName": "Eiffel Tower, Paris",
+      "lat": 48.85837,
+      "lng": 2.294481,
+      "year": 2017,
+      "month": 8,
+      "day": 21,
+      "hour": 19,
+      "minute": 23
+    },
+    {
+      "file": "02.jpg",
+      "title": "Sydney Opera House, Sydney, Australia (Unsplash)",
+      "author": "Annie Spratt",
+      "license": "CC0",
+      "source": "https://commons.wikimedia.org/wiki/File%3ASydney_Opera_House%2C_Sydney%2C_Australia_(Unsplash).jpg",
+      "placeName": "Sydney Opera House",
+      "lat": -33.856784,
+      "lng": 151.215297,
+      "year": 2017,
+      "month": 8,
+      "day": 24,
+      "hour": 8,
+      "minute": 22
+    },
+    {
+      "file": "03.jpg",
+      "title": "Sightseeing Alone (Unsplash)",
+      "author": "Vitaly",
+      "license": "CC0",
+      "source": "https://commons.wikimedia.org/wiki/File%3ASightseeing_Alone_(Unsplash).jpg",
+      "placeName": "Golden Gate Bridge, San Francisco",
+      "lat": 37.819929,
+      "lng": -122.478255,
+      "year": 2017,
+      "month": 8,
+      "day": 21,
+      "hour": 8,
+      "minute": 48
+    },
+    {
+      "file": "04.jpg",
+      "title": "Fushimi Inari, Kyoto",
+      "author": "Paul Vlaar",
+      "license": "CC BY-SA 3.0",
+      "source": "https://commons.wikimedia.org/wiki/File%3AKyotoFushimiInariLarge.jpg",
+      "placeName": "Fushimi Inari, Kyoto",
+      "lat": 34.966944,
+      "lng": 135.773056,
+      "year": 2005,
+      "month": 9,
+      "day": 16,
+      "hour": 10,
+      "minute": 25
+    },
+    {
+      "file": "05.jpg",
+      "title": "Sun over green mountains (Unsplash)",
+      "author": "Nad Hemnani",
+      "license": "CC0",
+      "source": "https://commons.wikimedia.org/wiki/File%3ASun_over_green_mountains_(Unsplash).jpg",
+      "placeName": "Machu Picchu, Peru",
+      "lat": -13.163141,
+      "lng": -72.544963,
+      "year": 2017,
+      "month": 8,
+      "day": 15,
+      "hour": 13,
+      "minute": 36
+    }
+  ]
+}

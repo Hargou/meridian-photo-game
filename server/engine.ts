@@ -1,0 +1,936 @@
+import { randomBytes } from 'node:crypto';
+import type { WebSocket } from 'ws';
+import { daysInMonth, scoreGuess } from '../shared/scoring';
+import { PLAYER_COLORS } from '../shared/types';
+import type {
+  ClientState,
+  Credit,
+  GuessInput,
+  GuessView,
+  Phase,
+  PhotoMeta,
+  PlayerView,
+  RevealTruth,
+  RoundSetting,
+  SessionInfo,
+  Settings,
+  Standing,
+  TimerSetting,
+  YourPhoto,
+} from '../shared/types';
+import { loadDemoSeeds } from './demo';
+import { GameError } from './errors';
+
+const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const MAX_PLAYERS = 24;
+const MAX_PHOTOS_PER_PLAYER = 15;
+const MAX_PHOTOS_PER_ROOM = 80;
+const MAX_ROOMS = 300;
+const BOT_COLOR = '#4a453c';
+
+interface Member {
+  id: string;
+  token: string;
+  roomCode: string;
+  name: string;
+  connected: boolean;
+  everConnected: boolean;
+  score: number;
+  bot: boolean;
+  color: string;
+  order: number;
+  activity: string | null;
+  socket: WebSocket | null;
+}
+
+interface StoredPhoto {
+  id: string;
+  roomCode: string;
+  ownerId: string;
+  buffer: Buffer;
+  meta: PhotoMeta;
+}
+
+interface PlayedRound {
+  index: number;
+  photoId: string;
+  truth: RevealTruth;
+  guesses: GuessView[];
+}
+
+interface Room {
+  code: string;
+  hostId: string;
+  demo: boolean;
+  phase: Phase;
+  settings: Settings;
+  players: Map<string, Member>;
+  photos: Map<string, StoredPhoto>;
+  deck: string[];
+  roundIndex: number;
+  roundEndsAt: number | null;
+  revealAt: number | null;
+  guesses: Map<string, GuessInput>;
+  history: PlayedRound[];
+  reveal: PlayedRound | null;
+  activeIds: string[];
+  credits: Credit[];
+  seq: number;
+  emptySince: number | null;
+  roundTimer?: ReturnType<typeof setTimeout>;
+  revealSoon?: ReturnType<typeof setTimeout>;
+}
+
+function later(ms: number, fn: () => void) {
+  const timer = setTimeout(fn, ms);
+  timer.unref?.();
+  return timer;
+}
+
+function shuffle<T>(items: T[]): T[] {
+  for (let i = items.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [items[i], items[j]] = [items[j], items[i]];
+  }
+  return items;
+}
+
+function makeCode(): string {
+  const bytes = randomBytes(5);
+  let code = '';
+  for (const byte of bytes) code += ALPHABET[byte % ALPHABET.length];
+  return code;
+}
+
+function cleanName(value: unknown): string {
+  const name = String(value ?? '')
+    .replace(/[\u0000-\u001f<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 18);
+  if (!name) throw new GameError(400, 'Enter a name to play.');
+  return name;
+}
+
+export function normalizeCode(value: unknown): string {
+  const raw = String(value ?? '').trim().toUpperCase();
+  const fromUrl = raw.match(/ROOM=([A-Z0-9]{4,6})/);
+  const code = (fromUrl?.[1] ?? raw).replace(/[^A-Z0-9]/g, '');
+  if (!/^[A-Z0-9]{4,6}$/.test(code)) throw new GameError(400, 'Enter a 4–6 character room code.');
+  return code;
+}
+
+function asInt(value: unknown, min: number, max: number, label: string): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isInteger(n) || n < min || n > max) throw new GameError(400, `${label} is not valid.`);
+  return n;
+}
+
+function asLat(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n) || n < -90 || n > 90) throw new GameError(400, 'That pin is not on the map.');
+  return n;
+}
+
+function asLng(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) throw new GameError(400, 'That pin is not on the map.');
+  let lng = n;
+  while (lng > 180) lng -= 360;
+  while (lng < -180) lng += 360;
+  return lng;
+}
+
+function parseMeta(input: unknown): PhotoMeta {
+  const raw = (input ?? {}) as Record<string, unknown>;
+  const year = asInt(raw.year, 1850, 2035, 'Year');
+  const month = asInt(raw.month, 1, 12, 'Month');
+  const day = asInt(raw.day, 1, daysInMonth(year, month), 'Day');
+  const hour = asInt(raw.hour, 0, 23, 'Hour');
+  const minute = asInt(raw.minute, 0, 59, 'Minute');
+  const placeName = String(raw.placeName ?? '')
+    .replace(/[\u0000-\u001f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  return { year, month, day, hour, minute, lat: asLat(raw.lat), lng: asLng(raw.lng), placeName };
+}
+
+function parseSettings(input: unknown): Settings {
+  const raw = (input ?? {}) as Record<string, unknown>;
+  const rounds = raw.rounds;
+  if (rounds !== 5 && rounds !== 8 && rounds !== 10 && rounds !== 'all') {
+    throw new GameError(400, 'Choose 5, 8, 10, or all rounds.');
+  }
+  const timerSec = raw.timerSec;
+  if (timerSec !== 45 && timerSec !== 60 && timerSec !== 90 && timerSec !== 0) {
+    throw new GameError(400, 'Choose a 45, 60, or 90 second timer, or no timer.');
+  }
+  return {
+    rounds: rounds as RoundSetting,
+    timerSec: timerSec as TimerSetting,
+    guessOwner: Boolean(raw.guessOwner),
+  };
+}
+
+function assertToken(token: string) {
+  if (!/^[a-f0-9]{32,80}$/i.test(token)) throw new GameError(401, 'Missing session.');
+}
+
+export class Game {
+  private rooms = new Map<string, Room>();
+  private photoIndex = new Map<string, StoredPhoto>();
+  private sweepTimer: ReturnType<typeof setInterval>;
+
+  constructor() {
+    this.sweepTimer = setInterval(() => this.sweep(), 10 * 60 * 1000);
+    this.sweepTimer.unref?.();
+  }
+
+  dispose() {
+    clearInterval(this.sweepTimer);
+    for (const room of this.rooms.values()) this.clearTimers(room);
+    this.rooms.clear();
+    this.photoIndex.clear();
+  }
+
+  createRoom(name: string, options?: { demo?: boolean; settings?: Settings }): SessionInfo {
+    if (this.rooms.size >= MAX_ROOMS) {
+      throw new GameError(503, 'The server is full of rooms. Try again in a little while.');
+    }
+    const clean = cleanName(name);
+    let code = '';
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const next = makeCode();
+      if (!this.rooms.has(next)) {
+        code = next;
+        break;
+      }
+    }
+    if (!code) throw new GameError(503, 'Could not open a room. Try again.');
+    const player = this.makeMember(code, clean, false);
+    const room: Room = {
+      code,
+      hostId: player.id,
+      demo: Boolean(options?.demo),
+      phase: 'lobby',
+      settings: options?.settings ?? { rounds: 5, timerSec: 60, guessOwner: false },
+      players: new Map([[player.id, player]]),
+      photos: new Map(),
+      deck: [],
+      roundIndex: 0,
+      roundEndsAt: null,
+      revealAt: null,
+      guesses: new Map(),
+      history: [],
+      reveal: null,
+      activeIds: [],
+      credits: [],
+      seq: 1,
+      emptySince: Date.now(),
+    };
+    player.order = room.seq++;
+    this.rooms.set(code, room);
+    return { code, token: player.token, playerId: player.id, name: player.name };
+  }
+
+  createDemo(name: string): SessionInfo {
+    const seeds = loadDemoSeeds();
+    const session = this.createRoom(String(name || '').trim() || 'Guest', {
+      demo: true,
+      settings: { rounds: 'all', timerSec: 60, guessOwner: false },
+    });
+    const room = this.must(session.code);
+    const bot = this.addBot(room, 'The Archive');
+    for (const seed of seeds) this.insertPhoto(room, bot, seed.buffer, seed.meta);
+    room.credits = seeds.map((seed) => seed.credit);
+    const human = room.players.get(session.playerId);
+    if (!human) throw new GameError(500, 'Could not start the demo.');
+    this.start(room, human);
+    return session;
+  }
+
+  join(codeValue: unknown, name: string): SessionInfo {
+    const code = normalizeCode(codeValue);
+    const room = this.rooms.get(code);
+    if (!room) throw new GameError(404, 'That room code doesn’t exist.');
+    const humans = [...room.players.values()].filter((player) => !player.bot);
+    if (humans.length >= MAX_PLAYERS) throw new GameError(403, 'This room is full.');
+    const player = this.makeMember(code, cleanName(name), false);
+    player.order = room.seq++;
+    player.color = this.takeColor(room);
+    room.players.set(player.id, player);
+    return { code, token: player.token, playerId: player.id, name: player.name };
+  }
+
+  addPhoto(code: string, token: string, buffer: Buffer, metaInput: unknown): YourPhoto {
+    const { room, player } = this.auth(code, token);
+    if (player.bot) throw new GameError(403, 'The archive does not take uploads.');
+    if (room.phase !== 'lobby') throw new GameError(400, 'Photos lock once the game starts.');
+    const owned = [...room.photos.values()].filter((photo) => photo.ownerId === player.id).length;
+    if (owned >= MAX_PHOTOS_PER_PLAYER) {
+      throw new GameError(400, `You can add up to ${MAX_PHOTOS_PER_PLAYER} photos.`);
+    }
+    if (room.photos.size >= MAX_PHOTOS_PER_ROOM) throw new GameError(400, 'This room’s roll is full.');
+    const meta = parseMeta(metaInput);
+    const photo = this.insertPhoto(room, player, buffer, meta);
+    player.activity = null;
+    this.broadcast(room);
+    return this.yourPhoto(photo, player);
+  }
+
+  updatePhoto(code: string, token: string, photoId: string, metaInput: unknown): YourPhoto {
+    const { room, player } = this.auth(code, token);
+    if (room.phase !== 'lobby') throw new GameError(400, 'Photos lock once the game starts.');
+    const photo = room.photos.get(photoId);
+    if (!photo || photo.ownerId !== player.id) throw new GameError(404, 'That photo is not on your roll.');
+    photo.meta = parseMeta(metaInput);
+    this.broadcast(room);
+    return this.yourPhoto(photo, player);
+  }
+
+  removePhoto(code: string, token: string, photoId: string) {
+    const { room, player } = this.auth(code, token);
+    if (room.phase !== 'lobby') throw new GameError(400, 'Photos lock once the game starts.');
+    const photo = room.photos.get(photoId);
+    if (!photo || photo.ownerId !== player.id) throw new GameError(404, 'That photo is not on your roll.');
+    room.photos.delete(photoId);
+    this.photoIndex.delete(photoId);
+    this.broadcast(room);
+  }
+
+  readPhoto(photoId: string, token: string): Buffer | null {
+    if (!/^[a-f0-9]{16,64}$/i.test(photoId)) return null;
+    try {
+      assertToken(token);
+    } catch {
+      return null;
+    }
+    const photo = this.photoIndex.get(photoId);
+    if (!photo) return null;
+    const room = this.rooms.get(photo.roomCode);
+    if (!room) return null;
+    const player = [...room.players.values()].find((item) => item.token === token);
+    if (!player) return null;
+    if (photo.ownerId === player.id) return photo.buffer;
+    if (room.phase === 'lobby') return null;
+    const index = room.deck.indexOf(photoId);
+    if (index < 0) return null;
+    if (room.phase === 'final' || index <= room.roundIndex) return photo.buffer;
+    return null;
+  }
+
+  register(codeValue: unknown, token: string, socket: WebSocket): Member {
+    const { room, player } = this.auth(String(codeValue ?? ''), token);
+    const previous = player.socket;
+    if (previous && previous !== socket) previous.close(4001, 'replaced');
+    player.socket = socket;
+    player.connected = true;
+    player.everConnected = true;
+    player.activity = null;
+    this.touchPresence(room);
+    this.maybeAutoReveal(room);
+    this.broadcast(room);
+    return player;
+  }
+
+  unregister(roomCode: string, playerId: string, socket: WebSocket) {
+    const room = this.rooms.get(roomCode);
+    const player = room?.players.get(playerId);
+    if (!room || !player || player.socket !== socket) return;
+    player.socket = null;
+    player.connected = false;
+    player.activity = null;
+    this.touchPresence(room);
+    this.maybeAutoReveal(room);
+    this.broadcast(room);
+  }
+
+  handle(roomCode: string, playerId: string, message: Record<string, unknown>) {
+    const room = this.rooms.get(roomCode);
+    const player = room?.players.get(playerId);
+    if (!room || !player) throw new GameError(400, 'Reconnect and try that again.');
+    switch (message.type) {
+      case 'settings':
+        this.setSettings(room, player, message.settings);
+        break;
+      case 'start':
+        this.start(room, player);
+        break;
+      case 'guess':
+        this.guess(room, player, message.guess);
+        break;
+      case 'unlock':
+        this.unlock(room, player);
+        break;
+      case 'reveal':
+        this.revealEarly(room, player);
+        break;
+      case 'next':
+        this.next(room, player);
+        break;
+      case 'again':
+        this.again(room, player);
+        break;
+      case 'activity':
+        player.activity = message.activity === 'adding photos' ? 'adding photos' : null;
+        this.broadcast(room);
+        break;
+      default:
+        break;
+    }
+  }
+
+  expireRound(code: string) {
+    const room = this.rooms.get(code);
+    if (!room) throw new GameError(404, 'That room code doesn’t exist.');
+    this.finishRound(room);
+  }
+
+  private start(room: Room, player: Member) {
+    this.assertControl(room, player);
+    if (room.phase !== 'lobby') throw new GameError(400, 'The game has already started.');
+    if (room.photos.size < 1) throw new GameError(400, 'Add at least one photo with a date and a place.');
+    const humans = [...room.players.values()].filter((item) => !item.bot);
+    if (!humans.length) throw new GameError(400, 'Somebody has to play.');
+    const deck = shuffle([...room.photos.keys()]);
+    const count = room.settings.rounds === 'all' ? deck.length : Math.min(room.settings.rounds, deck.length);
+    room.deck = deck.slice(0, count);
+    room.roundIndex = 0;
+    room.history = [];
+    room.reveal = null;
+    room.activeIds = humans.map((item) => item.id);
+    for (const human of humans) human.score = 0;
+    this.beginRound(room);
+  }
+
+  private beginRound(room: Room) {
+    room.phase = 'round';
+    room.guesses.clear();
+    room.reveal = null;
+    this.armTimer(room);
+    this.broadcast(room);
+  }
+
+  private setSettings(room: Room, player: Member, input: unknown) {
+    if (room.phase !== 'lobby') throw new GameError(400, 'Settings lock once the game starts.');
+    this.assertControl(room, player);
+    room.settings = parseSettings(input);
+    this.broadcast(room);
+  }
+
+  private guess(room: Room, player: Member, input: unknown) {
+    if (room.phase !== 'round') throw new GameError(400, 'This round is already over.');
+    if (room.roundEndsAt && Date.now() >= room.roundEndsAt) {
+      this.finishRound(room);
+      throw new GameError(400, 'Time is up.');
+    }
+    const photo = this.currentPhoto(room);
+    if (!photo) throw new GameError(400, 'This round is already over.');
+    const guessers = this.guesserIds(room, photo);
+    if (!guessers.includes(player.id)) throw new GameError(400, 'Sit this one out — it’s your photo.');
+    const raw = (input ?? {}) as Record<string, unknown>;
+    let ownerId: string | null = null;
+    if (raw.ownerId) {
+      ownerId = String(raw.ownerId);
+      if (ownerId === player.id) throw new GameError(400, 'You did not take this one.');
+      if (!room.players.has(ownerId)) throw new GameError(400, 'Pick a player at the table.');
+    }
+    if (!room.settings.guessOwner) ownerId = null;
+    const guess: GuessInput = {
+      lat: asLat(raw.lat),
+      lng: asLng(raw.lng),
+      year: asInt(raw.year, 1850, 2035, 'Year'),
+      month: asInt(raw.month, 1, 12, 'Month'),
+      day: asInt(raw.day, 1, 31, 'Day'),
+      hour: asInt(raw.hour, 0, 23, 'Hour'),
+      minute: asInt(raw.minute, 0, 59, 'Minute'),
+      ownerId,
+    };
+    const maxDay = daysInMonth(guess.year, guess.month);
+    if (guess.day > maxDay) guess.day = maxDay;
+    room.guesses.set(player.id, guess);
+    this.broadcast(room);
+    this.maybeAutoReveal(room);
+  }
+
+  private unlock(room: Room, player: Member) {
+    if (room.phase !== 'round') return;
+    if (!room.guesses.has(player.id)) return;
+    room.guesses.delete(player.id);
+    if (room.revealSoon) {
+      clearTimeout(room.revealSoon);
+      room.revealSoon = undefined;
+    }
+    this.broadcast(room);
+  }
+
+  private revealEarly(room: Room, player: Member) {
+    this.assertControl(room, player);
+    if (room.phase !== 'round') throw new GameError(400, 'This round is already over.');
+    this.finishRound(room);
+  }
+
+  private next(room: Room, player: Member) {
+    if (room.phase !== 'reveal') throw new GameError(400, 'Nothing to advance.');
+    const waited = room.revealAt != null && Date.now() - room.revealAt >= 12_000;
+    if (!waited) this.assertControl(room, player);
+    if (room.roundIndex + 1 >= room.deck.length) {
+      room.phase = 'final';
+      room.reveal = null;
+      this.clearTimers(room);
+      this.broadcast(room);
+      return;
+    }
+    room.roundIndex += 1;
+    this.beginRound(room);
+  }
+
+  private again(room: Room, player: Member) {
+    if (room.phase !== 'final') throw new GameError(400, 'Finish the game before playing again.');
+    this.assertControl(room, player);
+    room.phase = 'lobby';
+    room.deck = [];
+    room.history = [];
+    room.reveal = null;
+    room.roundIndex = 0;
+    room.activeIds = [];
+    room.roundEndsAt = null;
+    room.revealAt = null;
+    room.guesses.clear();
+    for (const member of room.players.values()) member.score = 0;
+    this.clearTimers(room);
+    this.broadcast(room);
+  }
+
+  private finishRound(room: Room) {
+    if (room.phase !== 'round') return;
+    this.clearTimers(room);
+    const photo = this.currentPhoto(room);
+    if (!photo) {
+      room.phase = 'final';
+      this.broadcast(room);
+      return;
+    }
+    const views: GuessView[] = [];
+    for (const id of this.guesserIds(room, photo)) {
+      const guesser = room.players.get(id);
+      if (!guesser) continue;
+      const guess = room.guesses.get(id);
+      if (!guess) {
+        views.push(this.blankGuess(guesser));
+        continue;
+      }
+      const scored = scoreGuess({ ...photo.meta }, guess, {
+        guessOwner: room.settings.guessOwner,
+        ownerId: photo.ownerId,
+      });
+      guesser.score += scored.total;
+      const owner = guess.ownerId ? room.players.get(guess.ownerId) : undefined;
+      views.push({
+        playerId: guesser.id,
+        name: guesser.name,
+        color: guesser.color,
+        submitted: true,
+        lat: guess.lat,
+        lng: guess.lng,
+        year: guess.year,
+        month: guess.month,
+        day: guess.day,
+        hour: guess.hour,
+        minute: guess.minute,
+        ownerGuessId: guess.ownerId,
+        ownerGuessName: owner?.name ?? null,
+        distanceKm: scored.distanceKm,
+        yearDiff: scored.yearDiff,
+        dayDiff: scored.dayDiff,
+        minuteDiff: scored.minuteDiff,
+        locationPoints: scored.locationPoints,
+        timePoints: scored.timePoints,
+        ownerPoints: scored.ownerPoints,
+        total: scored.total,
+      });
+    }
+    views.sort((a, b) => b.total - a.total);
+    const played: PlayedRound = {
+      index: room.roundIndex + 1,
+      photoId: photo.id,
+      truth: this.truth(room, photo),
+      guesses: views,
+    };
+    room.history.push(played);
+    room.reveal = played;
+    room.phase = 'reveal';
+    room.revealAt = Date.now();
+    room.guesses.clear();
+    room.roundEndsAt = null;
+    this.broadcast(room);
+  }
+
+  private maybeAutoReveal(room: Room) {
+    if (room.phase !== 'round') return;
+    const photo = this.currentPhoto(room);
+    if (!photo) return;
+    const ids = this.guesserIds(room, photo);
+    const pending = ids.filter((id) => {
+      const player = room.players.get(id);
+      return player?.connected && !room.guesses.has(id);
+    });
+    const someone = ids.some((id) => room.players.get(id)?.connected);
+    if (!(someone && pending.length === 0)) {
+      if (room.revealSoon) {
+        clearTimeout(room.revealSoon);
+        room.revealSoon = undefined;
+      }
+      return;
+    }
+    if (room.revealSoon) return;
+    room.revealSoon = later(700, () => {
+      room.revealSoon = undefined;
+      this.finishRound(room);
+    });
+  }
+
+  private armTimer(room: Room) {
+    this.clearTimers(room);
+    if (!room.settings.timerSec) {
+      room.roundEndsAt = null;
+      return;
+    }
+    room.roundEndsAt = Date.now() + room.settings.timerSec * 1000;
+    room.roundTimer = later(room.settings.timerSec * 1000, () => this.finishRound(room));
+  }
+
+  private clearTimers(room: Room) {
+    if (room.roundTimer) clearTimeout(room.roundTimer);
+    if (room.revealSoon) clearTimeout(room.revealSoon);
+    room.roundTimer = undefined;
+    room.revealSoon = undefined;
+  }
+
+  private currentPhoto(room: Room): StoredPhoto | null {
+    const id = room.deck[room.roundIndex];
+    return id ? (room.photos.get(id) ?? null) : null;
+  }
+
+  private guesserIds(room: Room, photo: StoredPhoto): string[] {
+    const humans = room.activeIds.filter((id) => {
+      const player = room.players.get(id);
+      return player && !player.bot;
+    });
+    if (humans.length <= 1) return humans;
+    return humans.filter((id) => id !== photo.ownerId);
+  }
+
+  private assertControl(room: Room, player: Member) {
+    if (!this.canControl(room, player)) throw new GameError(403, 'Only the host can do that.');
+  }
+
+  private canControl(room: Room, player: Member): boolean {
+    if (player.bot) return false;
+    const host = room.players.get(room.hostId);
+    const hostAway = Boolean(host?.everConnected && !host.connected);
+    if (!hostAway) {
+      if (player.id !== room.hostId) return false;
+      // Demo autostart runs before the host's socket exists.
+      return player.connected || !player.everConnected;
+    }
+    const next = [...room.players.values()]
+      .filter((item) => item.connected && !item.bot)
+      .sort((a, b) => a.order - b.order)[0];
+    return next?.id === player.id;
+  }
+
+  private truth(room: Room, photo: StoredPhoto): RevealTruth {
+    const owner = room.players.get(photo.ownerId);
+    return {
+      ...photo.meta,
+      ownerId: photo.ownerId,
+      ownerName: owner?.name ?? 'Unknown',
+      ownerColor: owner?.color ?? BOT_COLOR,
+    };
+  }
+
+  private standings(room: Room): Standing[] {
+    const humans = room.activeIds
+      .map((id) => room.players.get(id))
+      .filter((player): player is Member => Boolean(player && !player.bot));
+    const sorted = [...humans].sort((a, b) => b.score - a.score || a.order - b.order);
+    let rank = 1;
+    return sorted.map((player, index) => {
+      if (index > 0 && player.score < sorted[index - 1].score) rank = index + 1;
+      return { id: player.id, name: player.name, score: player.score, color: player.color, rank };
+    });
+  }
+
+  private highlights(room: Room): { place: ClientState['final'] extends infer T ? T extends { closestPlace: infer P } ? P : null : null; time: ClientState['final'] extends infer T ? T extends { closestTime: infer P } ? P : null : null } {
+    let place: NonNullable<NonNullable<ClientState['final']>['closestPlace']> | null = null;
+    let time: (NonNullable<NonNullable<ClientState['final']>['closestTime']> & { timePoints: number }) | null = null;
+    for (const round of room.history) {
+      for (const guess of round.guesses) {
+        if (!guess.submitted || guess.distanceKm == null) continue;
+        if (!place || guess.distanceKm < place.distanceKm) {
+          place = {
+            playerId: guess.playerId,
+            name: guess.name,
+            color: guess.color,
+            roundIndex: round.index,
+            distanceKm: guess.distanceKm,
+          };
+        }
+        if (
+          guess.timePoints != null &&
+          guess.yearDiff != null &&
+          guess.dayDiff != null &&
+          guess.minuteDiff != null &&
+          (!time ||
+            guess.timePoints > time.timePoints ||
+            (guess.timePoints === time.timePoints && guess.minuteDiff < time.minuteDiff))
+        ) {
+          time = {
+            playerId: guess.playerId,
+            name: guess.name,
+            color: guess.color,
+            roundIndex: round.index,
+            yearDiff: guess.yearDiff,
+            dayDiff: guess.dayDiff,
+            minuteDiff: guess.minuteDiff,
+            timePoints: guess.timePoints,
+          };
+        }
+      }
+    }
+    if (!time) return { place, time: null };
+    const { timePoints: _points, ...closestTime } = time;
+    return { place, time: closestTime };
+  }
+
+  private view(room: Room, player: Member, now = Date.now()): ClientState {
+    const humans = [...room.players.values()].filter((item) => !item.bot);
+    const photo = room.phase === 'round' || room.phase === 'reveal' ? this.currentPhoto(room) : null;
+    const guessers = photo ? this.guesserIds(room, photo) : [];
+    const yourGuess = room.guesses.get(player.id) ?? null;
+    const planned =
+      room.phase === 'lobby'
+        ? room.settings.rounds === 'all'
+          ? room.photos.size
+          : Math.min(room.settings.rounds, room.photos.size)
+        : room.deck.length;
+    const board = this.standings(room);
+    const highlights = room.phase === 'final' ? this.highlights(room) : null;
+    return {
+      code: room.code,
+      demo: room.demo,
+      phase: room.phase,
+      settings: room.settings,
+      you: { id: player.id, name: player.name, color: player.color },
+      players: [...room.players.values()]
+        .sort((a, b) => Number(a.bot) - Number(b.bot) || a.order - b.order)
+        .map((item) => this.playerView(room, item, player)),
+      yourPhotos: [...room.photos.values()]
+        .filter((item) => item.ownerId === player.id)
+        .map((item) => this.yourPhoto(item, player)),
+      canControl: this.canControl(room, player),
+      inThisGame: room.phase === 'lobby' ? humans.some((item) => item.id === player.id) : room.activeIds.includes(player.id),
+      playablePhotos: room.photos.size,
+      plannedRounds: planned,
+      serverNow: now,
+      round:
+        room.phase === 'round' && photo
+          ? {
+              index: room.roundIndex + 1,
+              total: room.deck.length,
+              photoUrl: this.photoUrl(photo, player),
+              endsAt: room.roundEndsAt,
+              youAreOwner: photo.ownerId === player.id,
+              youShouldGuess: guessers.includes(player.id),
+              lockedIds: guessers.filter((id) => room.guesses.has(id)),
+              guesserIds: guessers,
+              ownerOptions: this.ownerOptions(room),
+              yourGuess,
+            }
+          : null,
+      reveal:
+        room.phase === 'reveal' && room.reveal
+          ? {
+              index: room.reveal.index,
+              total: room.deck.length,
+              photoUrl: this.photoUrl(room.photos.get(room.reveal.photoId) ?? photo!, player),
+              truth: room.reveal.truth,
+              guesses: room.reveal.guesses,
+              leaderboard: board,
+              lastRound: room.roundIndex + 1 >= room.deck.length,
+              revealedAt: room.revealAt ?? now,
+            }
+          : null,
+      final:
+        room.phase === 'final'
+          ? {
+              standings: board,
+              closestPlace: highlights?.place ?? null,
+              closestTime: highlights?.time ?? null,
+              credits: room.demo ? room.credits : [],
+            }
+          : null,
+    };
+  }
+
+  private playerView(room: Room, item: Member, you: Member): PlayerView {
+    return {
+      id: item.id,
+      name: item.name,
+      score: item.score,
+      connected: item.connected || item.bot,
+      photoCount: [...room.photos.values()].filter((photo) => photo.ownerId === item.id).length,
+      isHost: item.id === room.hostId,
+      isYou: item.id === you.id,
+      isBot: item.bot,
+      color: item.color,
+      activity: item.activity,
+    };
+  }
+
+  private ownerOptions(room: Room) {
+    if (!room.settings.guessOwner) return [];
+    const ids = new Set<string>();
+    for (const id of room.deck) {
+      const photo = room.photos.get(id);
+      if (photo) ids.add(photo.ownerId);
+    }
+    return [...ids].map((id) => {
+      const player = room.players.get(id);
+      return { id, name: player?.name ?? 'Unknown', color: player?.color ?? BOT_COLOR };
+    });
+  }
+
+  private yourPhoto(photo: StoredPhoto, player: Member): YourPhoto {
+    return { id: photo.id, url: this.photoUrl(photo, player), ...photo.meta };
+  }
+
+  private photoUrl(photo: StoredPhoto, player: Member): string {
+    return `/api/photos/${photo.id}?t=${encodeURIComponent(player.token)}`;
+  }
+
+  private blankGuess(player: Member): GuessView {
+    return {
+      playerId: player.id,
+      name: player.name,
+      color: player.color,
+      submitted: false,
+      lat: null,
+      lng: null,
+      year: null,
+      month: null,
+      day: null,
+      hour: null,
+      minute: null,
+      ownerGuessId: null,
+      ownerGuessName: null,
+      distanceKm: null,
+      yearDiff: null,
+      dayDiff: null,
+      minuteDiff: null,
+      locationPoints: 0,
+      timePoints: 0,
+      ownerPoints: 0,
+      total: 0,
+    };
+  }
+
+  private insertPhoto(room: Room, owner: Member, buffer: Buffer, meta: PhotoMeta): StoredPhoto {
+    const photo: StoredPhoto = {
+      id: randomBytes(12).toString('hex'),
+      roomCode: room.code,
+      ownerId: owner.id,
+      buffer,
+      meta,
+    };
+    room.photos.set(photo.id, photo);
+    this.photoIndex.set(photo.id, photo);
+    return photo;
+  }
+
+  private addBot(room: Room, name: string): Member {
+    const bot = this.makeMember(room.code, name, true);
+    bot.order = room.seq++;
+    bot.connected = true;
+    bot.everConnected = true;
+    bot.color = BOT_COLOR;
+    room.players.set(bot.id, bot);
+    return bot;
+  }
+
+  private makeMember(roomCode: string, name: string, bot: boolean): Member {
+    return {
+      id: randomBytes(8).toString('hex'),
+      token: randomBytes(24).toString('hex'),
+      roomCode,
+      name,
+      connected: false,
+      everConnected: false,
+      score: 0,
+      bot,
+      color: PLAYER_COLORS[0],
+      order: 0,
+      activity: null,
+      socket: null,
+    };
+  }
+
+  private takeColor(room: Room): string {
+    const used = new Set([...room.players.values()].map((player) => player.color));
+    return PLAYER_COLORS.find((color) => !used.has(color)) ?? PLAYER_COLORS[room.players.size % PLAYER_COLORS.length];
+  }
+
+  private auth(codeValue: string, token: string): { room: Room; player: Member } {
+    assertToken(token);
+    let code = '';
+    try {
+      code = normalizeCode(codeValue);
+    } catch {
+      throw new GameError(401, 'Missing session.');
+    }
+    const room = this.rooms.get(code);
+    if (!room) throw new GameError(401, 'That room is no longer open.');
+    const player = [...room.players.values()].find((item) => item.token === token && !item.bot);
+    if (!player) throw new GameError(401, 'Missing session.');
+    return { room, player };
+  }
+
+  private must(code: string): Room {
+    const room = this.rooms.get(code);
+    if (!room) throw new GameError(404, 'That room code doesn’t exist.');
+    return room;
+  }
+
+  private touchPresence(room: Room) {
+    const anyone = [...room.players.values()].some((player) => !player.bot && player.connected);
+    room.emptySince = anyone ? null : (room.emptySince ?? Date.now());
+  }
+
+  private sweep() {
+    const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+    for (const room of this.rooms.values()) {
+      if (room.emptySince != null && room.emptySince < cutoff) this.deleteRoom(room);
+    }
+  }
+
+  private deleteRoom(room: Room) {
+    this.clearTimers(room);
+    for (const photo of room.photos.values()) this.photoIndex.delete(photo.id);
+    this.rooms.delete(room.code);
+  }
+
+  private broadcast(room: Room) {
+    const now = Date.now();
+    for (const player of room.players.values()) {
+      const socket = player.socket;
+      if (!socket || socket.readyState !== 1) continue;
+      try {
+        socket.send(JSON.stringify({ type: 'state', state: this.view(room, player, now) }));
+      } catch {
+        // Close handler marks the player disconnected.
+      }
+    }
+  }
+}

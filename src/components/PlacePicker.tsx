@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { haversineKm } from '../../shared/scoring';
 import { describePin, searchPlaces } from '../../shared/places';
 import { api } from '../lib/api';
-import { MapView, type MapMarker } from './MapView';
+import { MapFrame, MapView, type MapMarker } from './MapView';
 
 interface Hit {
   name: string;
@@ -18,6 +18,8 @@ export function PlacePicker({
   color = '#e23b2f',
   allowDevice = false,
   testId = 'place-map',
+  timer,
+  action,
 }: {
   lat: number | null;
   lng: number | null;
@@ -26,6 +28,8 @@ export function PlacePicker({
   color?: string;
   allowDevice?: boolean;
   testId?: string;
+  timer?: ReactNode;
+  action?: ReactNode;
 }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Hit[]>([]);
@@ -111,7 +115,7 @@ export function PlacePicker({
   }
 
   return (
-    <div className="map-frame">
+    <MapFrame testId={testId} timer={timer} action={action}>
       <MapView
         markers={markers}
         onPick={drop}
@@ -164,7 +168,7 @@ export function PlacePicker({
         </button>
       )}
       {locError && <p className="map-error">{locError}</p>}
-    </div>
+    </MapFrame>
   );
 }
 

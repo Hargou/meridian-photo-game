@@ -58,14 +58,55 @@ function watch(page, label, errors) {
   });
 }
 
-async function shot(page, name) {
+async function shot(page, name, fullPage = true) {
   const file = path.join(out, `${name}.png`);
-  await page.screenshot({ path: file, fullPage: true });
+  await page.screenshot({ path: file, fullPage });
   shots.push(file);
   const extra = await page.evaluate(
     () => Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - window.innerWidth,
   );
   if (extra > 1) throw new Error(`${name} overflows horizontally by ${extra}px`);
+}
+
+async function cycleFullscreen(page, testId, shotName, whileOpen) {
+  const expand = page.getByTestId(`${testId}-expand`);
+  await expand.scrollIntoViewIfNeeded();
+  const box = await expand.boundingBox();
+  if (!box || box.height < 44 || box.width < 44) throw new Error(`${testId} expand target is too small`);
+  await expand.click();
+  const frame = page.getByTestId(`${testId}-frame`);
+  await frame.waitFor();
+  await page.locator('.map-full .leaflet-tile-loaded').first().waitFor({ timeout: 8000 });
+  const metrics = await frame.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return {
+      w: rect.width,
+      h: rect.height,
+      top: rect.top,
+      left: rect.left,
+      innerW: window.innerWidth,
+      innerH: window.innerHeight,
+      locked: document.body.classList.contains('map-lock'),
+      overflow: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - window.innerWidth,
+    };
+  });
+  if (!metrics.locked) throw new Error(`${testId} did not lock page scroll`);
+  if (metrics.overflow > 1) throw new Error(`${testId} fullscreen overflows by ${metrics.overflow}px`);
+  if (Math.abs(metrics.w - metrics.innerW) > 2 || Math.abs(metrics.h - metrics.innerH) > 2 || Math.abs(metrics.top) > 2 || Math.abs(metrics.left) > 2) {
+    throw new Error(`${testId} fullscreen is ${Math.round(metrics.w)}×${Math.round(metrics.h)} at ${Math.round(metrics.left)},${Math.round(metrics.top)}`);
+  }
+  const before = await page.evaluate(() => window.scrollY);
+  await page.evaluate(() => window.scrollTo(0, 400));
+  const after = await page.evaluate(() => window.scrollY);
+  if (Math.abs(after - before) > 1) throw new Error(`${testId} let the page scroll behind the map`);
+  if (whileOpen) await whileOpen();
+  if (shotName) await shot(page, shotName, false);
+  const done = page.getByTestId(`${testId}-done`);
+  const doneBox = await done.boundingBox();
+  if (!doneBox || doneBox.height < 44 || doneBox.width < 44) throw new Error(`${testId} Done target is too small`);
+  await done.click();
+  await page.locator('.map-full').waitFor({ state: 'hidden' });
+  await page.locator('body.map-lock').waitFor({ state: 'hidden' });
 }
 
 async function assertTap(page, testId) {
@@ -175,6 +216,10 @@ async function playMatch(browser, viewport, tag, { demo }) {
     await pickPlace(hostPage, 'Lisbon', 'review-map');
     await hostPage.getByText('Place entered').waitFor();
     await shot(hostPage, `05-review-${tag}`);
+    await cycleFullscreen(hostPage, 'review-map', `11-review-full-${tag}`, async () => {
+      await hostPage.locator('.map-full .pin-chip').waitFor();
+    });
+    await hostPage.locator('.pin-chip', { hasText: 'Lisbon' }).waitFor();
     await hostPage.getByRole('button', { name: 'Back' }).click();
 
     await hostPage.getByTestId('photo-input').setInputFiles(tagged);
@@ -198,6 +243,12 @@ async function playMatch(browser, viewport, tag, { demo }) {
     if (/\b2016\b/.test(leaked) || leaked.includes('Eiffel')) throw new Error('truth leaked onto the guess screen');
     await pickPlace(guestPage, 'Lisbon', 'guess-map');
     await guestPage.waitForTimeout(400);
+    await cycleFullscreen(guestPage, 'guess-map', `12-play-full-${tag}`, async () => {
+      await guestPage.getByTestId('fullscreen-timer').waitFor();
+      await assertTap(guestPage, 'fullscreen-lock');
+      await guestPage.locator('.map-full .pin-chip').waitFor();
+    });
+    await guestPage.locator('.pin-chip', { hasText: 'Lisbon' }).waitFor();
     await assertTap(guestPage, 'lock-guess');
     await shot(guestPage, `06-play-${tag}`);
     await guestPage.getByText('No time').waitFor({ timeout: 20000 });
@@ -206,6 +257,10 @@ async function playMatch(browser, viewport, tag, { demo }) {
     await hostPage.getByTestId('reveal-map').waitFor();
     await hostPage.waitForTimeout(600);
     await shot(hostPage, `07-reveal-${tag}`);
+    await cycleFullscreen(hostPage, 'reveal-map', `13-reveal-full-${tag}`, async () => {
+      await hostPage.locator('.map-full .pin-truth').waitFor();
+      await hostPage.locator('.map-full .pin:not(.pin-truth)').waitFor();
+    });
     await assertTap(hostPage, 'next-round');
     await hostPage.getByTestId('next-round').click();
 

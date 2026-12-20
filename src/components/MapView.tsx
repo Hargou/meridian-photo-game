@@ -1,6 +1,82 @@
-import { useEffect, useRef } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import L from 'leaflet';
 import { cx } from '../lib/cx';
+
+interface MapFullApi {
+  expanded: boolean;
+  toggle: () => void;
+  close: () => void;
+  testId?: string;
+}
+
+const MapFullContext = createContext<MapFullApi>({
+  expanded: false,
+  toggle: () => {},
+  close: () => {},
+});
+
+export function MapFrame({
+  children,
+  className,
+  testId,
+  timer,
+  action,
+}: {
+  children: ReactNode;
+  className?: string;
+  testId?: string;
+  timer?: ReactNode;
+  action?: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const close = () => setExpanded(false);
+  const toggle = () => setExpanded((open) => !open);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const locked = document.body;
+    const scrollY = window.scrollY;
+    locked.classList.add('map-lock');
+    document.documentElement.classList.add('map-lock');
+    locked.style.top = `-${scrollY}px`;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setExpanded(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      locked.classList.remove('map-lock');
+      document.documentElement.classList.remove('map-lock');
+      locked.style.top = '';
+      window.removeEventListener('keydown', onKey);
+      window.scrollTo(0, scrollY);
+    };
+  }, [expanded]);
+
+  const node = (
+    <MapFullContext.Provider value={{ expanded, toggle, close, testId }}>
+      <div className={cx('map-frame', className, expanded && 'map-full', expanded && action != null && 'map-full-actions')} data-testid={testId ? `${testId}-frame` : undefined}>
+        {children}
+        {expanded && (
+          <div className="map-full-top">
+            <button type="button" className="map-done" data-testid={testId ? `${testId}-done` : undefined} onClick={close}>
+              Done
+            </button>
+            {timer && (
+              <div className="map-timer-pill" data-testid="fullscreen-timer">
+                {timer}
+              </div>
+            )}
+          </div>
+        )}
+        {expanded && action && <div className="map-full-action">{action}</div>}
+      </div>
+    </MapFullContext.Provider>
+  );
+
+  if (expanded && typeof document !== 'undefined') return createPortal(node, document.body);
+  return node;
+}
 
 export interface MapMarker {
   id: string;
@@ -61,6 +137,7 @@ export function MapView({
   const groupRef = useRef<L.LayerGroup | null>(null);
   const propsRef = useRef({ onPick, onDrag, initial });
   propsRef.current = { onPick, onDrag, initial };
+  const full = useContext(MapFullContext);
 
   useEffect(() => {
     const el = elRef.current;
@@ -157,5 +234,44 @@ export function MapView({
     mapRef.current.flyTo([flyTo.lat, flyTo.lng], flyTo.zoom ?? 12, { duration: 0.5 });
   }, [flyTo?.token]);
 
-  return <div ref={elRef} className={cx('map-canvas', className)} data-testid={testId} />;
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    let cancel = false;
+    const refresh = () => {
+      if (!cancel) map.invalidateSize({ animate: false });
+    };
+    refresh();
+    const frame = requestAnimationFrame(() => {
+      refresh();
+      requestAnimationFrame(refresh);
+    });
+    const soon = window.setTimeout(refresh, 60);
+    const later = window.setTimeout(refresh, 320);
+    return () => {
+      cancel = true;
+      cancelAnimationFrame(frame);
+      window.clearTimeout(soon);
+      window.clearTimeout(later);
+    };
+  }, [full.expanded]);
+
+  return (
+    <>
+      <div ref={elRef} className={cx('map-canvas', className)} data-testid={testId} />
+      <button
+        type="button"
+        className="map-expand"
+        data-testid={full.testId ? `${full.testId}-expand` : undefined}
+        aria-pressed={full.expanded}
+        aria-label={full.expanded ? 'Close fullscreen map' : 'Expand map'}
+        onClick={(event) => {
+          event.stopPropagation();
+          full.toggle();
+        }}
+      >
+        Expand
+      </button>
+    </>
+  );
 }

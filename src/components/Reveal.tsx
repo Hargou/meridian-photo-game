@@ -4,7 +4,7 @@ import type { GuessView } from '../../shared/types';
 import { useSession } from '../session';
 import { Avatar, CountUp, Meter, RoundPhoto } from './Bits';
 import { Lightbox } from './Lightbox';
-import { MapView, type MapLine, type MapMarker } from './MapView';
+import { MapFrame, MapView, type MapLine, type MapMarker } from './MapView';
 
 export function Reveal() {
   const session = useSession();
@@ -74,9 +74,9 @@ export function Reveal() {
         <button type="button" className="reveal-photo" onClick={() => setZoom(true)}>
           <RoundPhoto src={reveal.photoUrl} alt="Round photograph" />
         </button>
-        <div className="reveal-map">
+        <MapFrame className="reveal-map" testId="reveal-map">
           <MapView markers={markers} lines={lines} fit testId="reveal-map" />
-        </div>
+        </MapFrame>
       </div>
       <div className="narrow reveal-copy">
         <p className="kicker">The photo was here</p>

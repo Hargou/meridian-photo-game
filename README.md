@@ -31,6 +31,6 @@ A guess is a pin, a year, a month and day, and a time of day. Place is worth up 
 
 Dates and coordinates are read from the photo on the phone before upload. Screenshots and saves with no camera data get a review card: set the date, and search for a city or drop a pin. Photo Roulette cannot open a whole camera roll from a phone browser: you select a batch, then Meridian draws from that batch. Surprise draw files a photo that already has a date and a place without showing it. With surprise off, each draw is one card with Accept or Skip. Pictures are resized in the browser and re-encoded on the server, so the file other players receive has no EXIF to peek at. The true date and pin stay on the server until the reveal.
 
-Maps use OpenStreetMap tiles. City search shows a few built-in hints immediately, then live results from Photon and Nominatim for any city, town, suburb, campus, or landmark. No API key is required.
+Maps use OpenStreetMap tiles. City search shows a few built-in hints immediately, then live results from Photon and Nominatim for any city, town, suburb, campus, or landmark. No API key is required. Expand opens the same map full screen while you drop a pin, tag a photo, or inspect the reveal; Done closes it and keeps the pin.
 
 The five demo photographs are Creative Commons or public-domain pictures. Credits are on the results screen of a demo game.

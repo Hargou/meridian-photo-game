@@ -206,6 +206,12 @@ export function Play() {
                     placeName={placeName}
                     color={state.you.color}
                     testId="guess-map"
+                    timer={<Timer endsAt={round.endsAt} offset={session.serverOffset} />}
+                    action={
+                      <button type="button" data-testid="fullscreen-lock" className="btn btn-primary" disabled={pending || !canLock} onClick={lock}>
+                        {canLock ? 'Lock in' : 'Place a pin or set a time'}
+                      </button>
+                    }
                     onChange={(nextLat, nextLng, name) => {
                       setLat(nextLat);
                       setLng(nextLng);

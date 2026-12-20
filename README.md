@@ -29,7 +29,7 @@ The host picks 5, 8, 10, or all photos, a timer (30, 45, 60, 90, 120, or 180 sec
 
 A guess is a pin, a year, a month and day, and a time of day. Place is worth up to 5,000, falling off smoothly with distance. Time is worth up to 5,000: 2,500 for the year, 1,500 for the date, 1,000 for the time of day. Naming the photographer is worth 1,000 more when that bonus is on. If the clock hits zero before Lock in, a pin that was already dropped still scores place points, and a time that was already set still scores time points. Anything left untouched scores zero.
 
-Dates and coordinates are read from the photo on the phone before upload. Screenshots and saves with no camera data get a review card: set the date, and search for a city or drop a pin. Pictures are resized in the browser and re-encoded on the server, so the file other players receive has no EXIF to peek at. The true date and pin stay on the server until the reveal.
+Dates and coordinates are read from the photo on the phone before upload. Screenshots and saves with no camera data get a review card: set the date, and search for a city or drop a pin. Photo Roulette cannot open a whole camera roll from a phone browser: you select a batch, then Meridian draws from that batch. Surprise draw files a photo that already has a date and a place without showing it. With surprise off, each draw is one card with Accept or Skip. Pictures are resized in the browser and re-encoded on the server, so the file other players receive has no EXIF to peek at. The true date and pin stay on the server until the reveal.
 
 Maps use OpenStreetMap tiles. City search shows a few built-in hints immediately, then live results from Photon and Nominatim for any city, town, suburb, campus, or landmark. No API key is required.
 

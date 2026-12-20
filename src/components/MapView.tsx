@@ -85,6 +85,9 @@ export function MapView({
     });
     mapRef.current = map;
     groupRef.current = group;
+    const keepGesture = (event: Event) => event.stopPropagation();
+    el.addEventListener('touchstart', keepGesture, { passive: true });
+    el.addEventListener('touchmove', keepGesture, { passive: true });
     const refresh = () => map.invalidateSize();
     const a = window.setTimeout(refresh, 60);
     const b = window.setTimeout(refresh, 320);
@@ -93,6 +96,8 @@ export function MapView({
       window.clearTimeout(a);
       window.clearTimeout(b);
       window.removeEventListener('resize', refresh);
+      el.removeEventListener('touchstart', keepGesture);
+      el.removeEventListener('touchmove', keepGesture);
       map.remove();
       mapRef.current = null;
       groupRef.current = null;

@@ -51,86 +51,130 @@ async function jpeg(file, { lat, lng, year } = {}) {
   fs.writeFileSync(file, Buffer.from(inserted.split(',')[1], 'base64'));
 }
 
-function watch(page, label) {
-  const errors = [];
-  page.on('pageerror', (error) => errors.push(`${label}: ${error.message}`));
-  return errors;
+function watch(page, label, errors) {
+  page.on('pageerror', (error) => errors.push(`${label} page: ${error.message}`));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push(`${label} console: ${msg.text()}`);
+  });
 }
 
 async function shot(page, name) {
   const file = path.join(out, `${name}.png`);
   await page.screenshot({ path: file, fullPage: true });
   shots.push(file);
-  const extra = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  if (extra > 2) throw new Error(`${name} overflows horizontally by ${extra}px`);
+  const extra = await page.evaluate(
+    () => Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - window.innerWidth,
+  );
+  if (extra > 1) throw new Error(`${name} overflows horizontally by ${extra}px`);
+}
+
+async function assertTap(page, testId) {
+  const el = page.getByTestId(testId);
+  await el.scrollIntoViewIfNeeded();
+  const box = await el.boundingBox();
+  if (!box || box.height < 44 || box.width < 44) {
+    throw new Error(`${testId} tap target ${box ? `${Math.round(box.width)}×${Math.round(box.height)}` : 'missing'}`);
+  }
+  if (!(await el.isEnabled())) throw new Error(`${testId} is not clickable`);
 }
 
 async function pickPlace(page, query, mapId) {
   const search = page.getByTestId(mapId).locator('xpath=ancestor::div[contains(@class,"map-frame")]').getByTestId('place-search');
   await search.fill(query);
   const result = page.locator('.map-results button', { hasText: query }).first();
-  await result.waitFor({ timeout: 5000 });
+  await result.waitFor({ timeout: 8000 });
   await result.click();
 }
 
-async function main() {
+async function playMatch(browser, viewport, tag, { demo }) {
+  const host = await browser.newContext({ viewport, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  const guest = await browser.newContext({ viewport, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  const hostPage = await host.newPage();
+  const guestPage = await guest.newPage();
+  const errors = [];
+  watch(hostPage, `${tag} host`, errors);
+  watch(guestPage, `${tag} guest`, errors);
   const dir = path.resolve('test/output');
   fs.mkdirSync(dir, { recursive: true });
-  const plain = path.join(dir, 'plain.jpg');
-  const tagged = path.join(dir, 'tagged.jpg');
-  const heic = path.join(dir, 'notes.heic');
+  const plain = path.join(dir, `plain-${tag}.jpg`);
+  const tagged = path.join(dir, `tagged-${tag}.jpg`);
+  const heic = path.join(dir, `notes-${tag}.heic`);
   await jpeg(plain);
-  await jpeg(tagged, { lat: 48.8584, lng: 2.2945 });
+  await jpeg(tagged, { lat: 48.8584, lng: 2.2945, year: 2016 });
   fs.writeFileSync(heic, fs.readFileSync(plain));
   const batch = [];
   for (let i = 0; i < 9; i++) {
-    const file = path.join(dir, `roll-${i}.jpg`);
+    const file = path.join(dir, `roll-${tag}-${i}.jpg`);
     await jpeg(file);
     batch.push(file);
   }
 
-  const browser = await chromium.launch({ headless: true });
-  const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 };
-  const host = await browser.newContext(phone);
-  const guest = await browser.newContext(phone);
-  const hostPage = await host.newPage();
-  const guestPage = await guest.newPage();
-  const errors = [...watch(hostPage, 'host'), ...watch(guestPage, 'guest')];
-
   try {
     await hostPage.goto(base, { waitUntil: 'domcontentloaded' });
     await hostPage.getByTestId('home-name').fill('Ava');
-    await shot(hostPage, '01-home-mobile');
-    await hostPage.getByRole('button', { name: 'How scoring works' }).click();
-    await hostPage.getByRole('dialog').waitFor();
-    await shot(hostPage, '02-scoring-mobile');
-    await hostPage.getByRole('button', { name: 'Got it' }).click();
+    await hostPage.getByRole('group', { name: 'Timer length' }).getByRole('button', { name: '45s' }).click();
+    await shot(hostPage, `01-home-${tag}`);
+    await assertTap(hostPage, 'create-room');
+    await hostPage.getByLabel('Custom timer seconds').fill('15');
     await hostPage.getByTestId('create-room').click();
     await hostPage.getByTestId('room-code').waitFor();
     const code = (await hostPage.getByTestId('room-code').innerText()).replace(/\s+/g, '');
     if (!/^[A-Z0-9]{5}$/.test(code)) throw new Error(`unexpected room code ${code}`);
-    await shot(hostPage, '03-lobby-mobile');
 
-    await hostPage.getByTestId('photo-input').setInputFiles(batch);
-    await hostPage.getByRole('heading', { name: `${batch.length} photos selected.` }).waitFor();
-    await shot(hostPage, '04-roulette-mobile');
-    await hostPage.getByRole('button', { name: 'Pick 5 at random' }).click();
-    await hostPage.getByRole('heading', { name: 'Check the date and the place.' }).waitFor();
-    await hostPage.getByText('5 still need a fix').waitFor();
-    await hostPage.getByRole('button', { name: 'Back' }).click();
+    await guestPage.goto(base, { waitUntil: 'domcontentloaded' });
+    await guestPage.getByTestId('home-name').fill('Ben');
+    await guestPage.getByRole('button', { name: 'Join with a code' }).click();
+    await guestPage.getByTestId('room-code-input').fill(code.toLowerCase());
+    await assertTap(guestPage, 'join-room');
+    await guestPage.getByTestId('join-room').click();
+    await guestPage.getByText('Ben · you').waitFor();
+    await hostPage.getByText('Ben').waitFor();
+
+    await hostPage.getByRole('group', { name: 'Timer' }).getByRole('button', { name: 'Off' }).click();
+    await guestPage.getByText('no timer').waitFor();
+    await hostPage.getByRole('group', { name: 'Timer' }).getByRole('button', { name: 'On' }).click();
+    await hostPage.getByRole('group', { name: 'Timer length' }).getByRole('button', { name: '30s' }).click();
+    await guestPage.getByText('30s').waitFor();
+    await hostPage.getByLabel('Custom timer seconds').fill('15');
+    await guestPage.getByText('15s').waitFor();
+    await hostPage.locator('label.toggle', { hasText: 'Guess the owner' }).click();
+    await guestPage.getByText('guess the owner').waitFor();
+    await shot(hostPage, `02-lobby-${tag}`);
+    const copy = hostPage.getByRole('button', { name: 'Copy code' });
+    const copyBox = await copy.boundingBox();
+    if (!copyBox || copyBox.height < 44) throw new Error('Copy code tap target is too small');
+
+    await hostPage.getByText(/Select a batch first/).waitFor();
+    await hostPage.locator('label.toggle', { hasText: 'Surprise draw' }).click();
+    await hostPage.getByTestId('roulette-input').setInputFiles(batch);
+    await hostPage.getByTestId('roulette-card').waitFor({ timeout: 15000 });
+    await hostPage.getByRole('heading', { name: 'Draw 1 of 5' }).waitFor();
+    const firstName = await hostPage.getByTestId('roulette-card').getAttribute('data-name');
+    await shot(hostPage, `03-roulette-${tag}`);
+    await assertTap(hostPage, 'roulette-skip');
+    await hostPage.getByTestId('roulette-skip').click();
+    await hostPage.locator(`[data-testid="roulette-card"]:not([data-name="${firstName}"])`).waitFor();
+    await hostPage.getByTestId('month-8').click();
+    await hostPage.getByTestId('year-slider').fill('2011');
+    await pickPlace(hostPage, 'Lisbon', 'roulette-map');
+    await hostPage.getByText('Place entered').waitFor();
+    await hostPage.getByText('Date entered').waitFor();
+    await shot(hostPage, `04-roulette-edit-${tag}`);
+    await assertTap(hostPage, 'roulette-accept');
+    await hostPage.getByTestId('roulette-accept').click();
+    await hostPage.getByRole('heading', { name: 'Draw 2 of 5' }).waitFor();
+    await hostPage.getByTestId('roulette-back').click();
     await hostPage.getByTestId('room-code').waitFor();
 
     await hostPage.getByTestId('photo-input').setInputFiles([plain, heic]);
     await hostPage.getByText('Needs a date').waitFor();
     await hostPage.getByText('Needs a place').waitFor();
     await hostPage.getByText(/HEIC photo this browser couldn’t convert/).waitFor();
-    await shot(hostPage, '05-review-missing-mobile');
     await hostPage.getByTestId('month-8').click();
     await hostPage.getByTestId('year-slider').fill('2011');
     await pickPlace(hostPage, 'Lisbon', 'review-map');
     await hostPage.getByText('Place entered').waitFor();
-    await hostPage.getByText('Date entered').waitFor();
-    await shot(hostPage, '06-review-fixed-mobile');
+    await shot(hostPage, `05-review-${tag}`);
     await hostPage.getByRole('button', { name: 'Back' }).click();
 
     await hostPage.getByTestId('photo-input').setInputFiles(tagged);
@@ -139,24 +183,9 @@ async function main() {
     await hostPage.getByText(/Eiffel/).waitFor();
     const add = hostPage.getByRole('button', { name: 'Add 1 photo' });
     if (await add.isDisabled()) throw new Error('EXIF photo was not ready to upload');
-    await shot(hostPage, '07-review-exif-mobile');
     await add.click();
-    await hostPage.getByTestId('start-game').waitFor();
-    await hostPage.locator('.thumb img').waitFor();
-
-    await guestPage.goto(base, { waitUntil: 'domcontentloaded' });
-    await guestPage.getByTestId('home-name').fill('Ben');
-    await guestPage.getByRole('button', { name: 'Join with a code' }).click();
-    await guestPage.getByTestId('room-code-input').fill(code.toLowerCase());
-    await guestPage.getByTestId('join-room').click();
-    await guestPage.getByText('Ben · you').waitFor();
-    await hostPage.getByText('Ben').waitFor();
-    await shot(hostPage, '08-lobby-two-mobile');
-
-    await hostPage.getByRole('group', { name: 'Timer' }).getByRole('button', { name: 'Off' }).click();
-    await hostPage.locator('.toggle').click();
-    await guestPage.getByText('no timer').waitFor();
-    await guestPage.getByText('guess the owner').waitFor();
+    await hostPage.getByText('2 photos').waitFor();
+    await assertTap(hostPage, 'start-game');
     await hostPage.getByTestId('start-game').click();
 
     await guestPage.getByText('Round 1').waitFor();
@@ -166,65 +195,65 @@ async function main() {
       if (!node.naturalWidth) throw new Error('round photo did not load');
     });
     const leaked = await guestPage.locator('body').innerText();
-    if (leaked.includes('2016') || leaked.includes('Eiffel')) throw new Error('truth leaked onto the guess screen');
-    await shot(guestPage, '09-guess-mobile');
+    if (/\b2016\b/.test(leaked) || leaked.includes('Eiffel')) throw new Error('truth leaked onto the guess screen');
     await pickPlace(guestPage, 'Lisbon', 'guess-map');
-    await guestPage.getByRole('tab', { name: 'When' }).click();
-    await guestPage.getByTestId('year-slider').fill('1998');
-    await guestPage.getByTestId('month-3').click();
-    await guestPage.getByRole('tab', { name: 'Who' }).click();
-    await guestPage.getByRole('button', { name: 'Ava', exact: true }).click();
-    await guestPage.setViewportSize({ width: 1280, height: 800 });
-    await guestPage.getByRole('tab', { name: 'Place' }).click();
-    await shot(guestPage, '10-guess-desktop');
-    await guestPage.getByTestId('lock-guess').click();
-    await guestPage.getByText('Locked in').waitFor();
-    await hostPage.getByText('Locked in').waitFor();
-    await shot(hostPage, '11-spectator-mobile');
-
-    await hostPage.getByText('Taken by Ava').waitFor({ timeout: 8000 });
-    await guestPage.getByText('Taken by Ava').waitFor();
-    await hostPage.getByText('2016').waitFor();
+    await guestPage.waitForTimeout(400);
+    await assertTap(guestPage, 'lock-guess');
+    await shot(guestPage, `06-play-${tag}`);
+    await guestPage.getByText('No time').waitFor({ timeout: 20000 });
+    const revealText = await guestPage.locator('body').innerText();
+    if (revealText.includes('No pin')) throw new Error('partial pin was not scored');
     await hostPage.getByTestId('reveal-map').waitFor();
-    await hostPage.waitForTimeout(800);
-    await shot(hostPage, '12-reveal-mobile');
-    await guestPage.setViewportSize({ width: 1280, height: 800 });
-    await shot(guestPage, '13-reveal-desktop');
+    await hostPage.waitForTimeout(600);
+    await shot(hostPage, `07-reveal-${tag}`);
+    await assertTap(hostPage, 'next-round');
+    await hostPage.getByTestId('next-round').click();
+
+    await hostPage.getByRole('button', { name: 'See results' }).waitFor({ timeout: 25000 });
     await hostPage.getByTestId('next-round').click();
     await hostPage.getByText('takes the table').waitFor();
     await hostPage.getByText('Closest place').waitFor();
-    await hostPage.getByText('Closest time').waitFor();
-    await hostPage.waitForTimeout(800);
-    await shot(hostPage, '14-final-mobile');
-    await hostPage.setViewportSize({ width: 1280, height: 800 });
-    await shot(hostPage, '15-final-desktop');
-    await hostPage.setViewportSize({ width: 390, height: 844 });
+    await hostPage.waitForTimeout(500);
+    await shot(hostPage, `08-final-${tag}`);
+    await assertTap(hostPage, 'play-again');
     await hostPage.getByTestId('play-again').click();
     await hostPage.getByTestId('room-code').waitFor();
     await guestPage.getByText('Waiting for the host to start').waitFor();
 
-    await hostPage.getByRole('button', { name: 'Leave' }).click();
-    await hostPage.getByRole('button', { name: 'Leave' }).click();
-    await hostPage.getByTestId('quick-demo').waitFor();
-    await hostPage.getByTestId('quick-demo').click();
-    await hostPage.getByText('Round 1').waitFor();
-    await hostPage.getByTestId('lock-guess').waitFor();
-    const rounds = 5;
-    for (let round = 1; round <= rounds; round++) {
-      await hostPage.getByText(`Round ${round}`).waitFor();
-      await pickPlace(hostPage, round % 2 ? 'Paris' : 'Kyoto', 'guess-map');
-      await hostPage.getByTestId('lock-guess').click();
-      await hostPage.getByText('Taken by The Archive').waitFor({ timeout: 8000 });
-      if (round === 1) await shot(hostPage, '16-demo-reveal-mobile');
-      await hostPage.getByTestId('next-round').click();
+    if (demo) {
+      await hostPage.getByRole('button', { name: 'Leave' }).click();
+      await hostPage.getByRole('button', { name: 'Leave' }).click();
+      await hostPage.getByTestId('quick-demo').waitFor();
+      await hostPage.getByTestId('quick-demo').click();
+      await hostPage.getByText('Round 1').waitFor();
+      await hostPage.getByTestId('lock-guess').waitFor();
+      for (let round = 1; round <= 5; round++) {
+        await hostPage.getByText(`Round ${round}`).waitFor();
+        await pickPlace(hostPage, round % 2 ? 'Paris' : 'Kyoto', 'guess-map');
+        await hostPage.getByTestId('lock-guess').click();
+        await hostPage.getByText('Taken by The Archive').waitFor({ timeout: 8000 });
+        if (round === 1) await shot(hostPage, `09-demo-reveal-${tag}`);
+        await hostPage.getByTestId('next-round').click();
+      }
+      await hostPage.getByText('Demo photo credits').waitFor();
+      await hostPage.locator('.credits summary').click();
+      await hostPage.getByRole('link').first().waitFor();
+      await shot(hostPage, `10-demo-final-${tag}`);
     }
-    await hostPage.getByText('Demo photo credits').waitFor();
-    await hostPage.locator('.credits summary').click();
-    await hostPage.getByRole('link').first().waitFor();
-    await shot(hostPage, '17-demo-final-mobile');
 
     const bad = errors.filter((error) => !/ResizeObserver|favicon/i.test(error));
     if (bad.length) throw new Error(bad.join('\n'));
+  } finally {
+    await host.close();
+    await guest.close();
+  }
+}
+
+async function main() {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    await playMatch(browser, { width: 390, height: 844 }, '390', { demo: true });
+    await playMatch(browser, { width: 375, height: 667 }, '375', { demo: false });
     console.log(`e2e ok ${shots.length} screenshots`);
   } finally {
     await browser.close();

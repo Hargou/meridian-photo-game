@@ -23,7 +23,7 @@ export function Final() {
         <p className="kicker">That’s a wrap</p>
         <h1 className="title">{top[0] ? `${top[0].name} takes the table.` : 'No scores this game.'}</h1>
         {visual.length > 0 && (
-          <div className={visual.length === 1 ? 'podium single' : 'podium'}>
+          <div className={visual.length === 1 ? 'podium single' : visual.length === 2 ? 'podium pair' : 'podium'}>
             {visual.map((row) => (
               <article key={row.id} className={row.rank === 1 ? 'pod first' : 'pod'}>
                 <p>{row.rank}</p>

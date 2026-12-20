@@ -77,7 +77,6 @@ export function ReviewBatch({
   onRemove,
   onUpload,
   onDiscard,
-  onReroll,
   uploading,
   progress,
 }: {
@@ -89,7 +88,6 @@ export function ReviewBatch({
   onRemove: (id: string) => void;
   onUpload: () => void;
   onDiscard: () => void;
-  onReroll?: () => void;
   uploading: boolean;
   progress: string;
 }) {
@@ -149,11 +147,6 @@ export function ReviewBatch({
           />
         )}
         <div className="row-actions">
-          {current && onReroll && (
-            <button type="button" className="text-btn" onClick={onReroll} disabled={uploading}>
-              Reroll this photo
-            </button>
-          )}
           {current && (
             <button type="button" className="text-btn danger" onClick={() => onRemove(current.localId)} disabled={uploading}>
               Remove this photo

@@ -7,6 +7,7 @@ import { preparePhoto, releaseDrafts, type DraftPhoto } from '../lib/images';
 import { useSession } from '../session';
 import { Avatar, Mast, ScoringModal } from './Bits';
 import { dateReady, EditServerPhoto, placeReady, ReviewBatch } from './Review';
+import { RouletteDeal, type DealView } from './RouletteDeal';
 import { TimerField } from './TimerField';
 
 const ROUNDS: RoundSetting[] = [5, 8, 10, 'all'];
@@ -32,7 +33,7 @@ export function Lobby() {
   const [processing, setProcessing] = useState<{ done: number; total: number; phase: 'scan' | 'prepare' | 'upload' } | null>(null);
   const [blind, setBlind] = useState(true);
   const [gpsMiss, setGpsMiss] = useState(false);
-  const [canReroll, setCanReroll] = useState(false);
+  const [deal, setDeal] = useState<DealView | null>(null);
   const [drafts, setDrafts] = useState<DraftPhoto[] | null>(null);
   const [failures, setFailures] = useState<{ name: string; error: string }[]>([]);
   const [selected, setSelected] = useState('');
@@ -46,11 +47,20 @@ export function Lobby() {
   const [starting, setStarting] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const draftsRef = useRef<DraftPhoto[] | null>(null);
+  const dealRef = useRef<DealView | null>(null);
+  const drawGen = useRef(0);
   draftsRef.current = drafts;
+
+  function setDealState(next: DealView | null) {
+    dealRef.current = next;
+    setDeal(next);
+  }
 
   useEffect(() => {
     return () => {
       if (draftsRef.current) releaseDrafts(draftsRef.current);
+      const card = dealRef.current?.card;
+      if (card) URL.revokeObjectURL(card.previewUrl);
     };
   }, []);
 
@@ -58,38 +68,36 @@ export function Lobby() {
 
   function discard() {
     if (drafts) releaseDrafts(drafts);
+    drawGen.current += 1;
+    const card = dealRef.current?.card;
+    if (card) URL.revokeObjectURL(card.previewUrl);
+    setDealState(null);
     setDrafts(null);
     setFailures([]);
     setChooser(null);
-    setCanReroll(false);
     poolRef.current = [];
+    setProcessing(null);
     session.send({ type: 'activity', activity: null });
   }
 
-  async function uploadList(items: DraftPhoto[]): Promise<DraftPhoto[]> {
-    const leftover: DraftPhoto[] = [];
-    for (let i = 0; i < items.length; i++) {
-      const draft = items[i];
-      setProcessing({ done: i, total: items.length, phase: 'upload' });
-      try {
-        await session.uploadPhoto(draft.blob, {
-          ...draft.when,
-          lat: draft.lat!,
-          lng: draft.lng!,
-          placeName: draft.placeName,
-        });
-        URL.revokeObjectURL(draft.previewUrl);
-      } catch (error) {
-        leftover.push(draft);
-        session.toast(error instanceof ApiError ? error.message : 'A photo didn’t upload.');
-      }
+  async function uploadOne(draft: DraftPhoto): Promise<boolean> {
+    try {
+      await session.uploadPhoto(draft.blob, {
+        ...draft.when,
+        lat: draft.lat!,
+        lng: draft.lng!,
+        placeName: draft.placeName,
+      });
+      URL.revokeObjectURL(draft.previewUrl);
+      return true;
+    } catch (error) {
+      session.toast(error instanceof ApiError ? error.message : 'A photo didn’t upload.');
+      return false;
     }
-    return leftover;
   }
 
   async function processFiles(files: File[]) {
     setChooser(null);
-    setCanReroll(false);
     poolRef.current = [];
     const queue = files.slice(0, 40);
     setProcessing({ done: 0, total: queue.length, phase: 'prepare' });
@@ -133,7 +141,63 @@ export function Lobby() {
     }
   }
 
-  async function runRoulette(files: File[], count: number, surprise: boolean) {
+  async function presentNext() {
+    const gen = drawGen.current;
+    const live = () => (drawGen.current === gen ? dealRef.current : null);
+    const start = live();
+    if (!start) return;
+    if (start.accepted >= start.goal) {
+      const added = start.accepted;
+      poolRef.current = [];
+      setDealState(null);
+      session.toast(added ? `Added ${added} ${added === 1 ? 'photo' : 'photos'}.` : 'Nothing added from that batch.');
+      return;
+    }
+    while (live()) {
+      const next = drawSmart(poolRef.current, 1)[0];
+      const current = live();
+      if (!current) return;
+      if (!next) {
+        const added = current.accepted;
+        poolRef.current = [];
+        setDealState(null);
+        session.toast(added ? `Added ${added}. That’s the whole batch.` : 'None of those photos could be read.');
+        return;
+      }
+      poolRef.current = poolRef.current.filter((item) => item.id !== next.id);
+      const remaining = poolRef.current.length;
+      setDealState({ ...current, card: null, remaining, note: 'Drawing…', busy: true });
+      try {
+        const draft = await preparePhoto(next.file);
+        const after = live();
+        if (!after) {
+          URL.revokeObjectURL(draft.previewUrl);
+          return;
+        }
+        if (after.surprise && dateReady(draft) && placeReady(draft)) {
+          setDealState({ ...after, card: null, remaining, note: 'Adding…', busy: true });
+          const ok = await uploadOne(draft);
+          const uploaded = live();
+          if (!uploaded) return;
+          if (ok) {
+            setDealState({ ...uploaded, accepted: uploaded.accepted + 1, card: null, remaining, note: 'Drawing…', busy: true });
+            await presentNext();
+            return;
+          }
+          setDealState({ ...uploaded, card: draft, remaining, note: '', busy: false });
+          return;
+        }
+        if (!draft.gpsFromExif) setGpsMiss(true);
+        setDealState({ ...after, card: draft, remaining, note: '', busy: false });
+        return;
+      } catch (error) {
+        if (!live()) return;
+        session.toast(error instanceof Error ? error.message : 'Could not read that photo.');
+      }
+    }
+  }
+
+  async function beginDeal(files: File[], count: number, surprise: boolean) {
     setChooser(null);
     const images = imageFiles(files).slice(0, SCAN_CAP);
     if (!images.length) {
@@ -145,105 +209,64 @@ export function Lobby() {
       session.toast('This roll is full.');
       return;
     }
+    drawGen.current += 1;
+    const gen = drawGen.current;
     setProcessing({ done: 0, total: images.length, phase: 'scan' });
     session.send({ type: 'activity', activity: 'adding photos' });
     const scanned: Scanned[] = [];
     for (let i = 0; i < images.length; i++) {
       scanned.push(await scanFile(images[i], i));
+      if (drawGen.current !== gen) {
+        setProcessing(null);
+        return;
+      }
       setProcessing({ done: i + 1, total: images.length, phase: 'scan' });
     }
-    const winners = drawSmart(scanned, count);
-    const winnerIds = new Set(winners.map((item) => item.id));
-    poolRef.current = scanned.filter((item) => !winnerIds.has(item.id));
-    const prepared: DraftPhoto[] = [];
-    const failed: { name: string; error: string }[] = [];
-    const queue = [...winners];
-    setProcessing({ done: 0, total: Math.max(1, queue.length), phase: 'prepare' });
-    let preparedCount = 0;
-    while (queue.length && prepared.length < count) {
-      const item = queue.shift();
-      if (!item) break;
-      try {
-        prepared.push(await preparePhoto(item.file));
-      } catch (error) {
-        failed.push({ name: item.file.name, error: error instanceof Error ? error.message : 'Could not read that photo.' });
-        const extra = drawSmart(poolRef.current, 1)[0];
-        if (extra) {
-          poolRef.current = poolRef.current.filter((candidate) => candidate.id !== extra.id);
-          queue.push(extra);
-        }
-      }
-      preparedCount += 1;
-      setProcessing({ done: preparedCount, total: Math.max(preparedCount, count), phase: 'prepare' });
-    }
     session.send({ type: 'activity', activity: null });
-    if (!prepared.length) {
-      setProcessing(null);
-      setCanReroll(false);
-      session.toast(failed[0]?.error || 'None of those photos could be read.');
-      setFailures(failed);
-      return;
-    }
-    setGpsMiss(prepared.some((draft) => !draft.gpsFromExif));
-    setCanReroll(true);
-    const complete = prepared.filter((draft) => dateReady(draft) && placeReady(draft));
-    const incomplete = prepared.filter((draft) => !(dateReady(draft) && placeReady(draft)));
-    if (surprise && complete.length) {
-      const leftover = await uploadList(complete);
-      const review = [...leftover, ...incomplete];
-      setProcessing(null);
-      setFailures(failed);
-      if (!review.length) {
-        setDrafts(null);
-        setCanReroll(poolRef.current.length > 0);
-        return;
-      }
-      setDrafts(review);
-      setSelected(review.find((draft) => !(dateReady(draft) && placeReady(draft)))?.localId ?? review[0].localId);
-      return;
-    }
     setProcessing(null);
-    setDrafts(prepared);
-    setFailures(failed);
-    setSelected((incomplete[0] ?? prepared[0]).localId);
+    if (drawGen.current !== gen) return;
+    poolRef.current = scanned;
+    setDealState({
+      goal: count,
+      accepted: 0,
+      remaining: scanned.length,
+      card: null,
+      note: 'Drawing…',
+      busy: true,
+      surprise,
+    });
+    await presentNext();
   }
 
-  async function reroll(localId: string) {
-    const next = drawSmart(poolRef.current, 1)[0];
-    if (!next) {
-      session.toast('No more photos left in that batch.');
+  async function acceptDeal() {
+    const gen = drawGen.current;
+    const current = dealRef.current;
+    if (!current?.card || current.busy) return;
+    if (!(dateReady(current.card) && placeReady(current.card))) return;
+    const card = current.card;
+    setDealState({ ...current, busy: true, note: 'Adding…' });
+    const ok = await uploadOne(card);
+    if (drawGen.current !== gen || !dealRef.current) return;
+    if (!ok) {
+      setDealState({ ...dealRef.current, busy: false, note: '' });
       return;
     }
-    poolRef.current = poolRef.current.filter((item) => item.id !== next.id);
-    const current = draftsRef.current ?? [];
-    const previous = current.find((draft) => draft.localId === localId);
-    setProcessing({ done: 0, total: 1, phase: 'prepare' });
-    try {
-      const draft = await preparePhoto(next.file);
-      if (previous) URL.revokeObjectURL(previous.previewUrl);
-      const without = current.filter((item) => item.localId !== localId);
-      if (!draft.gpsFromExif) setGpsMiss(true);
-      if (blind && dateReady(draft) && placeReady(draft)) {
-        const leftover = await uploadList([draft]);
-        setProcessing(null);
-        const nextDrafts = [...without, ...leftover];
-        if (!nextDrafts.length) {
-          setDrafts(null);
-          setFailures([]);
-          return;
-        }
-        setDrafts(nextDrafts);
-        setSelected(nextDrafts[0].localId);
-        return;
-      }
-      setProcessing(null);
-      const nextDrafts = [...without, draft];
-      setDrafts(nextDrafts);
-      setSelected(draft.localId);
-    } catch (error) {
-      setProcessing(null);
-      session.toast(error instanceof Error ? error.message : 'Could not read that photo.');
-    }
+    setDealState({
+      ...dealRef.current,
+      accepted: current.accepted + 1,
+      card: null,
+      busy: true,
+      note: 'Drawing…',
+    });
+    await presentNext();
+  }
+
+  async function skipDeal() {
+    const current = dealRef.current;
+    if (!current?.card || current.busy) return;
+    URL.revokeObjectURL(current.card.previewUrl);
+    setDealState({ ...current, card: null, busy: true, note: 'Drawing…' });
+    await presentNext();
   }
 
   function takeFiles(list: FileList | File[]) {
@@ -342,10 +365,10 @@ export function Lobby() {
         <div className="narrow">
           <p className="kicker">Roulette</p>
           <h1 className="title">{chooser.length} photos selected.</h1>
-          <p className="lede">Play a random handful, or keep the whole batch. The rest stay on your phone.</p>
+          <p className="lede">Accept or skip a random handful, one photo at a time, or keep the whole batch. The rest stay on your phone.</p>
           <div className="stack">
             {options.map((count) => (
-              <button key={count} type="button" className="btn btn-line" onClick={() => void runRoulette(chooser, count, false)}>
+              <button key={count} type="button" className="btn btn-line" onClick={() => void beginDeal(chooser, count, false)}>
                 Pick {count} at random
               </button>
             ))}
@@ -355,6 +378,22 @@ export function Lobby() {
           </div>
         </div>
       </div>
+    );
+  }
+
+  if (deal) {
+    return (
+      <RouletteDeal
+        deal={deal}
+        onChange={(card) => {
+          const live = dealRef.current;
+          if (!live) return;
+          setDealState({ ...live, card });
+        }}
+        onAccept={() => void acceptDeal()}
+        onSkip={() => void skipDeal()}
+        onBack={discard}
+      />
     );
   }
 
@@ -378,7 +417,6 @@ export function Lobby() {
         }}
         onUpload={() => void uploadReady()}
         onDiscard={discard}
-        onReroll={canReroll ? () => void reroll(selected) : undefined}
         uploading={uploading}
         progress={progress}
       />
@@ -456,10 +494,10 @@ export function Lobby() {
             ))}
           </h1>
           <div className="share-row">
-            <button type="button" className="btn btn-line slim" onClick={() => void navigator.clipboard.writeText(state.code).then(() => session.toast('Code copied'))}>
+            <button type="button" className="btn btn-line" onClick={() => void navigator.clipboard.writeText(state.code).then(() => session.toast('Code copied'))}>
               Copy code
             </button>
-            <button type="button" className="btn btn-line slim" onClick={() => void share()}>
+            <button type="button" className="btn btn-line" onClick={() => void share()}>
               {copied ? 'Link copied' : 'Share link'}
             </button>
           </div>
@@ -504,7 +542,12 @@ export function Lobby() {
               </div>
               <TimerField seconds={state.settings.timerSec} onChange={(timerSec) => patch({ timerSec })} />
               <label className="toggle">
-                <input type="checkbox" checked={state.settings.guessOwner} onChange={(event) => patch({ guessOwner: event.target.checked })} />
+                <input
+                  type="checkbox"
+                  checked={state.settings.guessOwner}
+                  onClick={(event) => event.stopPropagation()}
+                  onChange={(event) => patch({ guessOwner: event.target.checked })}
+                />
                 <span>
                   <strong>Guess the owner</strong>
                   <small>Photo roulette bonus, +1,000. Best with a group.</small>
@@ -537,16 +580,21 @@ export function Lobby() {
           <p className="fine roll-note">
             {slotCount(state.settings.rounds, state.yourPhotos.length) < 1
               ? 'This roll is full.'
-              : `Select 10 or more. We’ll draw ${slotCount(state.settings.rounds, state.yourPhotos.length)} at random, preferring photos that already have a date and a place.`}
+              : `Your phone can’t hand over the whole camera roll. Select a batch first — ten or more is a good game — and Meridian draws ${slotCount(state.settings.rounds, state.yourPhotos.length)} at random from that batch.`}
           </p>
           <label className="toggle">
-            <input type="checkbox" checked={blind} onChange={(event) => setBlind(event.target.checked)} />
+            <input
+              type="checkbox"
+              checked={blind}
+              onClick={(event) => event.stopPropagation()}
+              onChange={(event) => setBlind(event.target.checked)}
+            />
             <span>
               <strong>Surprise draw</strong>
-              <small>If every drawn photo already has a date and a place, it goes straight onto the roll.</small>
+              <small>On: a photo that already has a date and a place goes straight onto the roll. Off: Accept or Skip each draw.</small>
             </span>
           </label>
-          <button type="button" className="text-btn" onClick={() => folderRef.current?.click()}>
+          <button type="button" className="btn btn-line" onClick={() => folderRef.current?.click()}>
             Choose a folder
           </button>
           {gpsMiss && <p className="ios-tip">{IOS_TIP}</p>}
@@ -582,12 +630,13 @@ export function Lobby() {
           />
           <input
             ref={rouletteRef}
+            data-testid="roulette-input"
             className="sr"
             type="file"
             accept={ACCEPT}
             multiple
             onChange={(event) => {
-              if (event.target.files) void runRoulette([...event.target.files], slotCount(state.settings.rounds, state.yourPhotos.length), blind);
+              if (event.target.files) void beginDeal([...event.target.files], slotCount(state.settings.rounds, state.yourPhotos.length), blind);
               event.target.value = '';
             }}
           />
@@ -599,7 +648,7 @@ export function Lobby() {
             multiple
             webkitdirectory=""
             onChange={(event) => {
-              if (event.target.files) void runRoulette([...event.target.files], slotCount(state.settings.rounds, state.yourPhotos.length), blind);
+              if (event.target.files) void beginDeal([...event.target.files], slotCount(state.settings.rounds, state.yourPhotos.length), blind);
               event.target.value = '';
             }}
           />

@@ -30,27 +30,6 @@ function isHeic(file: File): boolean {
   return name.endsWith('.heic') || name.endsWith('.heif') || file.type === 'image/heic' || file.type === 'image/heif';
 }
 
-async function convertHeic(file: File): Promise<Blob> {
-  const mod = (await import('heic2any')) as { default?: (options: { blob: Blob; toType: string; quality: number }) => Promise<Blob | Blob[]> };
-  const heic2any = mod.default ?? (mod as unknown as (options: { blob: Blob; toType: string; quality: number }) => Promise<Blob | Blob[]>);
-  const converted = await new Promise<Blob | Blob[]>((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error('timeout')), 8000);
-    heic2any({ blob: file, toType: 'image/jpeg', quality: 0.92 }).then(
-      (value) => {
-        window.clearTimeout(timer);
-        resolve(value);
-      },
-      (error: unknown) => {
-        window.clearTimeout(timer);
-        reject(error);
-      },
-    );
-  });
-  const blob = Array.isArray(converted) ? converted[0] : converted;
-  if (!blob) throw new Error('empty');
-  return blob;
-}
-
 export async function compressImage(input: Blob, maxEdge = 1920, quality = 0.82): Promise<Blob> {
   const bitmap = await createImageBitmap(input, { imageOrientation: 'from-image' });
   try {
@@ -78,11 +57,9 @@ export async function preparePhoto(file: File): Promise<DraftPhoto> {
   const found = await readExif(file);
   let working: Blob = file;
   if (isHeic(file)) {
-    try {
-      working = await convertHeic(file);
-    } catch {
-      throw new Error(`${file.name} is a HEIC photo this browser couldn’t convert. Export it as a JPEG and try again.`);
-    }
+    // The decoder builds itself with new Function, which the page CSP rejects.
+    // Say so directly instead of letting that failure spill into the console.
+    throw new Error(`${file.name} is a HEIC photo this browser couldn’t convert. Export it as a JPEG and try again.`);
   }
   let blob: Blob;
   try {

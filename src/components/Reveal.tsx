@@ -5,6 +5,7 @@ import { useSession } from '../session';
 import { Avatar, CountUp, Meter, RoundPhoto } from './Bits';
 import { Lightbox } from './Lightbox';
 import { MapFrame, MapView, type MapLine, type MapMarker } from './MapView';
+import { Reactions } from './Reactions';
 
 export function Reveal() {
   const session = useSession();
@@ -12,6 +13,7 @@ export function Reveal() {
   const reveal = state?.reveal;
   const [zoom, setZoom] = useState(false);
   const [canSkip, setCanSkip] = useState(false);
+  const [advancing, setAdvancing] = useState(false);
 
   useEffect(() => {
     if (!reveal) return;
@@ -60,7 +62,12 @@ export function Reveal() {
   }, [reveal]);
 
   if (!state || !reveal) return null;
-  const advance = () => session.send({ type: 'next' });
+  const advance = () => {
+    if (advancing) return;
+    setAdvancing(true);
+    session.send({ type: 'next' });
+    window.setTimeout(() => setAdvancing(false), 800);
+  };
 
   return (
     <div className="screen reveal">
@@ -100,20 +107,27 @@ export function Reveal() {
             </article>
           ))}
         </div>
+        <Reactions />
         <h2 className="section-label">Table</h2>
         <ol className="board">
           {reveal.leaderboard.map((row) => (
             <li key={row.id} className={row.id === state.you.id ? 'mine' : ''}>
               <span className="rank">{row.rank}</span>
-              <Avatar name={row.name} color={row.color} />
-              <span className="board-name">{row.name}</span>
+                <span className="presence-wrap">
+                  <Avatar name={row.name} color={row.color} />
+                  <span
+                    className={state.players.find((player) => player.id === row.id)?.connected ? 'presence on' : 'presence off'}
+                    title={state.players.find((player) => player.id === row.id)?.connected ? 'Online' : 'Offline'}
+                  />
+                </span>
+                <span className="board-name">{row.name}</span>
               <strong>{formatPoints(row.score)}</strong>
             </li>
           ))}
         </ol>
         <div className="startbar flat">
           {state.canControl || canSkip ? (
-            <button type="button" data-testid="next-round" className="btn btn-primary" onClick={advance}>
+            <button type="button" data-testid="next-round" className="btn btn-primary" disabled={advancing} onClick={advance}>
               {reveal.lastRound ? 'See results' : 'Next round'}
             </button>
           ) : (

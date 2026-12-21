@@ -74,8 +74,11 @@ function connect(port: number, session: SessionInfo) {
 
 const rome = { lat: 41.8902, lng: 12.4922, year: 2016, month: 7, day: 4, hour: 18, minute: 42, placeName: 'Colosseum, Rome' };
 
+let uploadTint = 1;
+
 async function upload(port: number, session: SessionInfo, meta: typeof rome) {
-  const original = await jpegWithExif(meta.lat, meta.lng);
+  const tint = ++uploadTint;
+  const original = await jpegWithExif(meta.lat, meta.lng, tint);
   const result = await post(port, `/api/rooms/${session.code}/photos`, { imageBase64: original.toString('base64'), meta }, session.token);
   assert.equal(result.status, 200, JSON.stringify(result.data));
   return { original, photo: result.data.photo as YourPhoto };

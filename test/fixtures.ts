@@ -14,9 +14,9 @@ function dms(value: number): [number, number][] {
   ];
 }
 
-export async function jpegWithExif(lat = 40.4406, lng = -79.9959): Promise<Buffer> {
+export async function jpegWithExif(lat = 40.4406, lng = -79.9959, tint = 0): Promise<Buffer> {
   const plain = await sharp({
-    create: { width: 48, height: 32, channels: 3, background: { r: 30, g: 90, b: 140 } },
+    create: { width: 48 + (tint % 40), height: 32 + (tint % 17), channels: 3, background: { r: 30 + (tint % 80), g: 40 + (tint % 90), b: 140 } },
   })
     .jpeg()
     .toBuffer();

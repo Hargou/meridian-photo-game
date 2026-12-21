@@ -22,13 +22,13 @@ function dms(value) {
   ];
 }
 
-async function jpeg(file, { lat, lng, year } = {}) {
+async function jpeg(file, { lat, lng, year, tint = 0 } = {}) {
   const plain = await sharp({
     create: {
-      width: 960,
+      width: 960 + tint,
       height: 640,
       channels: 3,
-      background: year ? { r: 196, g: 92, b: 58 } : { r: 70, g: 96, b: 122 },
+      background: year ? { r: 196, g: 92, b: 58 } : { r: 70 + (tint % 40), g: 96, b: 122 },
     },
   })
     .jpeg()
@@ -208,7 +208,7 @@ async function playMatch(browser, viewport, tag, { demo }) {
   const batch = [];
   for (let i = 0; i < 9; i++) {
     const file = path.join(dir, `roll-${tag}-${i}.jpg`);
-    await jpeg(file);
+    await jpeg(file, { tint: i + 1 });
     batch.push(file);
   }
 
@@ -327,6 +327,12 @@ async function playMatch(browser, viewport, tag, { demo }) {
     await pickPlace(guestPage, 'Lisbon', 'guess-map');
     await panMap(guestPage, 'guess-map', 'mouse');
     await guestPage.locator('.pin-chip', { hasText: 'Lisbon' }).waitFor();
+    await guest.setOffline(true);
+    await guestPage.getByText('Reconnecting').waitFor({ timeout: 8000 });
+    await guest.setOffline(false);
+    await guestPage.getByText('Reconnecting').waitFor({ state: 'hidden', timeout: 12000 });
+    await guestPage.locator('.pin-chip', { hasText: 'Lisbon' }).waitFor();
+    await guestPage.getByText('Round 1').waitFor();
     await cycleFullscreen(guestPage, 'guess-map', `12-play-full-${tag}`, async () => {
       await panMap(guestPage, 'guess-map', 'touch');
       await guestPage.getByTestId('fullscreen-timer').waitFor();
@@ -341,6 +347,9 @@ async function playMatch(browser, viewport, tag, { demo }) {
     if (revealText.includes('No pin')) throw new Error('partial pin was not scored');
     await hostPage.getByTestId('reveal-map').waitFor();
     await hostPage.waitForTimeout(600);
+    await guestPage.getByTestId('react-fire').click();
+    await hostPage.locator('.reaction-float', { hasText: '🔥' }).waitFor();
+    await hostPage.locator('.reveal-map .leaflet-overlay-pane path').first().waitFor({ state: 'attached' });
     await shot(hostPage, `07-reveal-${tag}`);
     await cycleFullscreen(hostPage, 'reveal-map', `13-reveal-full-${tag}`, async () => {
       await hostPage.locator('.map-full .pin-truth').waitFor();
@@ -353,6 +362,12 @@ async function playMatch(browser, viewport, tag, { demo }) {
     await hostPage.getByTestId('next-round').click();
     await hostPage.getByText('takes the table').waitFor();
     await hostPage.getByText('Closest place').waitFor();
+    await hostPage.getByTestId('awards').getByText('Sharpest Eye').waitFor();
+    await hostPage.getByTestId('awards').getByText('Closest Pin').waitFor();
+    await hostPage.getByTestId('memories').locator('.memory').first().waitFor();
+    await hostPage.getByTestId('memories').getByText(/Taken by/).first().waitFor();
+    await hostPage.getByTestId('react-heart').click();
+    await guestPage.locator('.reaction-float', { hasText: '❤️' }).waitFor();
     await hostPage.waitForTimeout(500);
     await shot(hostPage, `08-final-${tag}`);
     await assertTap(hostPage, 'play-again');
@@ -381,7 +396,7 @@ async function playMatch(browser, viewport, tag, { demo }) {
       await shot(hostPage, `10-demo-final-${tag}`);
     }
 
-    const bad = errors.filter((error) => !/ResizeObserver|favicon/i.test(error));
+    const bad = errors.filter((error) => !/ResizeObserver|favicon|WebSocket|net::ERR_INTERNET_DISCONNECTED|Failed to fetch/i.test(error));
     if (bad.length) throw new Error(bad.join('\n'));
   } finally {
     await host.close();

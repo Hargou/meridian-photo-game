@@ -15,6 +15,10 @@ const ACCEPT = 'image/*,image/heic,image/heif,.heic,.heif';
 const IOS_TIP = 'On iPhone, tap Options → Location ON in the photo picker, or upload from the Files app.';
 const SCAN_CAP = 120;
 
+function isOceanPin(lat: number, lng: number): boolean {
+  return Math.abs(lat) < 1e-5 && Math.abs(lng) < 1e-5;
+}
+
 interface Scanned {
   id: string;
   file: File;
@@ -82,12 +86,18 @@ export function Lobby() {
 
   async function uploadOne(draft: DraftPhoto): Promise<boolean> {
     try {
-      await session.uploadPhoto(draft.blob, {
-        ...draft.when,
-        lat: draft.lat!,
-        lng: draft.lng!,
-        placeName: draft.placeName,
-      });
+      const ocean = isOceanPin(draft.lat!, draft.lng!);
+      if (ocean && !window.confirm('That pin is at 0°, 0° in the ocean. Add it anyway?')) return false;
+      await session.uploadPhoto(
+        draft.blob,
+        {
+          ...draft.when,
+          lat: draft.lat!,
+          lng: draft.lng!,
+          placeName: draft.placeName,
+        },
+        ocean,
+      );
       URL.revokeObjectURL(draft.previewUrl);
       return true;
     } catch (error) {
@@ -291,12 +301,21 @@ export function Lobby() {
       done += 1;
       setProgress(`Adding ${done} of ${ready.length}…`);
       try {
-        await session.uploadPhoto(draft.blob, {
-          ...draft.when,
-          lat: draft.lat!,
-          lng: draft.lng!,
-          placeName: draft.placeName,
-        });
+        const ocean = isOceanPin(draft.lat!, draft.lng!);
+        if (ocean && !window.confirm('That pin is at 0°, 0° in the ocean. Add it anyway?')) {
+          leftover.push(draft);
+          continue;
+        }
+        await session.uploadPhoto(
+          draft.blob,
+          {
+            ...draft.when,
+            lat: draft.lat!,
+            lng: draft.lng!,
+            placeName: draft.placeName,
+          },
+          ocean,
+        );
         URL.revokeObjectURL(draft.previewUrl);
       } catch (error) {
         leftover.push(draft);
@@ -435,18 +454,24 @@ export function Lobby() {
           });
         }}
         onSave={(next) => {
+          const ocean = isOceanPin(next.lat, next.lng);
+          if (ocean && !window.confirm('That pin is at 0°, 0° in the ocean. Save it anyway?')) return;
           setSaving(true);
           void session
-            .updatePhoto(next.id, {
-              year: next.year,
-              month: next.month,
-              day: next.day,
-              hour: next.hour,
-              minute: next.minute,
-              lat: next.lat,
-              lng: next.lng,
-              placeName: next.placeName,
-            })
+            .updatePhoto(
+              next.id,
+              {
+                year: next.year,
+                month: next.month,
+                day: next.day,
+                hour: next.hour,
+                minute: next.minute,
+                lat: next.lat,
+                lng: next.lng,
+                placeName: next.placeName,
+              },
+              ocean,
+            )
             .then(() => setEditing(null))
             .catch((error: unknown) => session.toast(error instanceof ApiError ? error.message : 'Could not save that photo.'))
             .finally(() => setSaving(false));
@@ -506,7 +531,10 @@ export function Lobby() {
           <div className="players">
             {humans.map((player) => (
               <div key={player.id} className={player.connected ? 'player' : 'player dim'}>
-                <Avatar name={player.name} color={player.color} />
+                <span className="presence-wrap">
+                  <Avatar name={player.name} color={player.color} />
+                  <span className={player.connected ? 'presence on' : 'presence off'} title={player.connected ? 'Online' : 'Offline'} />
+                </span>
                 <div>
                   <strong>
                     {player.name}

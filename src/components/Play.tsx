@@ -93,6 +93,14 @@ export function Play() {
   };
 
   useEffect(() => {
+    const draft = round?.yourDraft;
+    if (!draft || lat != null || draft.lat == null || draft.lng == null) return;
+    setLat(draft.lat);
+    setLng(draft.lng);
+    setWhereTouched(true);
+  }, [round?.yourDraft, lat]);
+
+  useEffect(() => {
     if (!round?.youShouldGuess || locked) return;
     if (!whereTouched && !whenTouched) return;
     const remain = round.endsAt == null ? Number.POSITIVE_INFINITY : round.endsAt - (Date.now() + session.serverOffset);
@@ -284,8 +292,14 @@ export function Play() {
           <ul className="watch">
             {guessers.map((player) => (
               <li key={player.id}>
-                <Avatar name={player.name} color={player.color} />
-                <span>{player.name}</span>
+                <span className="presence-wrap">
+                  <Avatar name={player.name} color={player.color} />
+                  <span className={player.connected ? 'presence on' : 'presence off'} title={player.connected ? 'Online' : 'Offline'} />
+                </span>
+                <span>
+                  {player.name}
+                  {!player.connected ? ' · away' : ''}
+                </span>
                 <em className={round.lockedIds.includes(player.id) ? 'in' : ''}>{round.lockedIds.includes(player.id) ? 'Locked in' : 'Looking'}</em>
               </li>
             ))}

@@ -73,11 +73,15 @@ function readBody(req: http.IncomingMessage, limit: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    let overflow = false;
     req.on('data', (chunk: Buffer) => {
+      if (overflow) return;
       size += chunk.length;
       if (size > limit) {
+        overflow = true;
+        chunks.length = 0;
         reject(new GameError(413, 'That upload is too large.'));
-        req.destroy();
+        req.resume();
         return;
       }
       chunks.push(chunk);
@@ -104,7 +108,7 @@ async function readJson(req: http.IncomingMessage, limit = 64_000): Promise<Reco
 
 function bearer(req: http.IncomingMessage): string {
   const header = req.headers.authorization || '';
-  const match = header.match(/^Bearer\s+([a-f0-9]+)$/i);
+  const match = header.match(/^Bearer\s+([a-f0-9]{32,80})$/i);
   if (!match) throw new GameError(401, 'Missing session.');
   return match[1];
 }
@@ -196,17 +200,19 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, game:
 
   const photoPost = url.pathname.match(/^\/api\/rooms\/([A-Za-z0-9]{4,6})\/photos$/);
   if (photoPost && req.method === 'POST') {
+    const token = bearer(req);
     const body = await readJson(req, 14_000_000);
     const image = typeof body.imageBase64 === 'string' ? body.imageBase64 : '';
     const clean = await toCleanJpeg(decodeImage(image));
-    const photo = game.addPhoto(normalizeCode(photoPost[1]), bearer(req), clean, body.meta);
+    const photo = game.addPhoto(normalizeCode(photoPost[1]), token, clean, body.meta, body.confirmNullIsland === true);
     sendJson(res, 200, { photo });
     return;
   }
   const photoOne = url.pathname.match(/^\/api\/rooms\/([A-Za-z0-9]{4,6})\/photos\/([a-f0-9]+)$/i);
   if (photoOne && req.method === 'PATCH') {
+    const token = bearer(req);
     const body = await readJson(req);
-    const photo = game.updatePhoto(normalizeCode(photoOne[1]), bearer(req), photoOne[2], body.meta);
+    const photo = game.updatePhoto(normalizeCode(photoOne[1]), token, photoOne[2], body.meta, body.confirmNullIsland === true);
     sendJson(res, 200, { photo });
     return;
   }
@@ -256,7 +262,16 @@ export async function startServer(port = 0): Promise<RunningServer> {
 
   wss.on('connection', (socket: WebSocket) => {
     let bound: { roomCode: string; playerId: string } | null = null;
+    let alive = true;
+    socket.on('pong', () => {
+      alive = true;
+    });
     const ping = setInterval(() => {
+      if (!alive) {
+        socket.terminate();
+        return;
+      }
+      alive = false;
       if (socket.readyState === 1) socket.ping();
     }, 20_000);
     ping.unref?.();
@@ -264,9 +279,13 @@ export async function startServer(port = 0): Promise<RunningServer> {
       let message: Record<string, unknown>;
       try {
         const parsed = JSON.parse(data.toString()) as unknown;
-        if (!parsed || typeof parsed !== 'object') return;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          if (socket.readyState === 1) socket.send(JSON.stringify({ type: 'error', message: 'That message was not valid.' }));
+          return;
+        }
         message = parsed as Record<string, unknown>;
       } catch {
+        if (socket.readyState === 1) socket.send(JSON.stringify({ type: 'error', message: 'That message was not valid.' }));
         return;
       }
       try {

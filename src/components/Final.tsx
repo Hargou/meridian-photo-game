@@ -1,11 +1,14 @@
-import { formatDistance, formatPoints, formatTimeGap } from '../../shared/format';
+import { useState } from 'react';
+import { formatDistance, formatPoints, formatTimeGap, formatWhen } from '../../shared/format';
 import { useSession } from '../session';
 import { Avatar, CountUp } from './Bits';
+import { Reactions } from './Reactions';
 
 export function Final() {
   const session = useSession();
   const state = session.state;
   const final = state?.final;
+  const [again, setAgain] = useState(false);
   if (!state || !final) return null;
   const top = final.standings.slice(0, 3);
   const visual = top.length >= 3 ? [top[1], top[0], top[2]] : top.length === 2 ? [top[1], top[0]] : top;
@@ -48,6 +51,38 @@ export function Final() {
             ))}
           </ol>
         )}
+        {final.awards.length > 0 && (
+          <div className="awards" data-testid="awards">
+            {final.awards.map((award) => (
+              <article key={award.id}>
+                <p className="kicker">{award.title}</p>
+                <h2>{award.name}</h2>
+                <p>{award.detail}</p>
+              </article>
+            ))}
+          </div>
+        )}
+        {final.memories.length > 0 && (
+          <div className="memories" data-testid="memories">
+            <h2 className="section-label">The photos</h2>
+            <div className="memory-strip">
+              {final.memories.map((memory) => (
+                <article key={memory.index} className="memory">
+                  <img src={memory.photoUrl} alt="" />
+                  <strong>{memory.placeName || 'Dropped pin'}</strong>
+                  <span>{formatWhen(memory.year, memory.month, memory.day, memory.hour, memory.minute)}</span>
+                  <span>Taken by {memory.ownerName}</span>
+                  <span>
+                    {memory.closestKm == null
+                      ? 'No pin'
+                      : `${memory.closestName} · ${formatDistance(memory.closestKm)}`}
+                  </span>
+                </article>
+              ))}
+            </div>
+          </div>
+        )}
+        <Reactions />
         <div className="highlights">
           <article>
             <p className="kicker">Closest place</p>
@@ -82,7 +117,13 @@ export function Final() {
               type="button"
               data-testid="play-again"
               className="btn btn-primary"
-              onClick={() => session.send({ type: 'again' })}
+              disabled={again}
+              onClick={() => {
+                if (again) return;
+                setAgain(true);
+                session.send({ type: 'again' });
+                window.setTimeout(() => setAgain(false), 800);
+              }}
             >
               Play again
             </button>

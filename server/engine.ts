@@ -1,16 +1,19 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { WebSocket } from 'ws';
 import { daysInMonth, scorePartial } from '../shared/scoring';
 import { yearBounds } from '../shared/years';
-import { PLAYER_COLORS, TIMER_MAX_SEC, TIMER_MIN_SEC } from '../shared/types';
+import { PLAYER_COLORS, REACTION_EMOJIS, TIMER_MAX_SEC, TIMER_MIN_SEC } from '../shared/types';
 import type {
+  Award,
   ClientState,
   Credit,
   DraftInput,
   GuessView,
+  MemoryRound,
   Phase,
   PhotoMeta,
   PlayerView,
+  ReactionEmoji,
   RevealTruth,
   RoundSetting,
   SessionInfo,
@@ -28,6 +31,10 @@ const MAX_PHOTOS_PER_ROOM = 80;
 const MAX_ROOMS = 300;
 const BOT_COLOR = '#4a453c';
 const TIMER_GRACE_MS = 600;
+const EMPTY_ROOM_MS = 2 * 60 * 60 * 1000;
+const REACT_GAP_MS = 700;
+const REACT_WINDOW_MS = 10_000;
+const REACT_WINDOW_MAX = 8;
 
 interface Member {
   id: string;
@@ -42,6 +49,7 @@ interface Member {
   order: number;
   activity: string | null;
   socket: WebSocket | null;
+  reactAt: number[];
 }
 
 interface StoredPhoto {
@@ -49,6 +57,7 @@ interface StoredPhoto {
   roomCode: string;
   ownerId: string;
   buffer: Buffer;
+  hash: string;
   meta: PhotoMeta;
 }
 
@@ -128,22 +137,29 @@ function asInt(value: unknown, min: number, max: number, label: string): number 
   return n;
 }
 
+function asNumber(value: unknown): number {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && value.trim() !== '') return Number(value);
+  return Number.NaN;
+}
+
 function asLat(value: unknown): number {
-  const n = typeof value === 'number' ? value : Number(value);
+  const n = asNumber(value);
   if (!Number.isFinite(n) || n < -90 || n > 90) throw new GameError(400, 'That pin is not on the map.');
   return n;
 }
 
 function asLng(value: unknown): number {
-  const n = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(n)) throw new GameError(400, 'That pin is not on the map.');
-  let lng = n;
-  while (lng > 180) lng -= 360;
-  while (lng < -180) lng += 360;
-  return lng;
+  const n = asNumber(value);
+  if (!Number.isFinite(n) || n < -180 || n > 180) throw new GameError(400, 'That pin is not on the map.');
+  return n;
 }
 
-function parseMeta(input: unknown): PhotoMeta {
+function isNullIsland(lat: number, lng: number): boolean {
+  return Math.abs(lat) < 1e-5 && Math.abs(lng) < 1e-5;
+}
+
+function parseMeta(input: unknown, confirmNullIsland = false): PhotoMeta {
   const raw = (input ?? {}) as Record<string, unknown>;
   const year = asInt(raw.year, 1850, 2035, 'Year');
   const month = asInt(raw.month, 1, 12, 'Month');
@@ -155,7 +171,16 @@ function parseMeta(input: unknown): PhotoMeta {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 80);
-  return { year, month, day, hour, minute, lat: asLat(raw.lat), lng: asLng(raw.lng), placeName };
+  const lat = asLat(raw.lat);
+  const lng = asLng(raw.lng);
+  if (isNullIsland(lat, lng) && !confirmNullIsland) {
+    throw new GameError(400, 'That pin is at 0°, 0° in the ocean. Confirm it if that is really the place.');
+  }
+  return { year, month, day, hour, minute, lat, lng, placeName };
+}
+
+function photoHash(buffer: Buffer): string {
+  return createHash('sha256').update(buffer).digest('hex');
 }
 
 function parseSettings(input: unknown): Settings {
@@ -196,6 +221,7 @@ function parseDraft(input: unknown, room: Room, playerId: string): DraftInput {
   let lat: number | null = null;
   let lng: number | null = null;
   if (raw.lat != null || raw.lng != null) {
+    if (raw.lat == null || raw.lng == null) throw new GameError(400, 'That pin is not on the map.');
     lat = asLat(raw.lat);
     lng = asLng(raw.lng);
   }
@@ -233,7 +259,7 @@ export class Game {
   private sweepTimer: ReturnType<typeof setInterval>;
 
   constructor() {
-    this.sweepTimer = setInterval(() => this.sweep(), 10 * 60 * 1000);
+    this.sweepTimer = setInterval(() => this.sweep(), 60 * 1000);
     this.sweepTimer.unref?.();
   }
 
@@ -314,7 +340,7 @@ export class Game {
     return { code, token: player.token, playerId: player.id, name: player.name };
   }
 
-  addPhoto(code: string, token: string, buffer: Buffer, metaInput: unknown): YourPhoto {
+  addPhoto(code: string, token: string, buffer: Buffer, metaInput: unknown, confirmNullIsland = false): YourPhoto {
     const { room, player } = this.auth(code, token);
     if (player.bot) throw new GameError(403, 'The archive does not take uploads.');
     if (room.phase !== 'lobby') throw new GameError(400, 'Photos lock once the game starts.');
@@ -323,19 +349,23 @@ export class Game {
       throw new GameError(400, `You can add up to ${MAX_PHOTOS_PER_PLAYER} photos.`);
     }
     if (room.photos.size >= MAX_PHOTOS_PER_ROOM) throw new GameError(400, 'This room’s roll is full.');
-    const meta = parseMeta(metaInput);
-    const photo = this.insertPhoto(room, player, buffer, meta);
+    const meta = parseMeta(metaInput, confirmNullIsland);
+    const hash = photoHash(buffer);
+    if ([...room.photos.values()].some((photo) => photo.hash === hash)) {
+      throw new GameError(409, 'That photo is already in this room.');
+    }
+    const photo = this.insertPhoto(room, player, buffer, meta, hash);
     player.activity = null;
     this.broadcast(room);
     return this.yourPhoto(photo, player);
   }
 
-  updatePhoto(code: string, token: string, photoId: string, metaInput: unknown): YourPhoto {
+  updatePhoto(code: string, token: string, photoId: string, metaInput: unknown, confirmNullIsland = false): YourPhoto {
     const { room, player } = this.auth(code, token);
     if (room.phase !== 'lobby') throw new GameError(400, 'Photos lock once the game starts.');
     const photo = room.photos.get(photoId);
     if (!photo || photo.ownerId !== player.id) throw new GameError(404, 'That photo is not on your roll.');
-    photo.meta = parseMeta(metaInput);
+    photo.meta = parseMeta(metaInput, confirmNullIsland);
     this.broadcast(room);
     return this.yourPhoto(photo, player);
   }
@@ -425,6 +455,12 @@ export class Game {
         break;
       case 'again':
         this.again(room, player);
+        break;
+      case 'react':
+        this.react(room, player, message.emoji);
+        break;
+      case 'ping':
+        this.pong(player);
         break;
       case 'activity':
         player.activity = message.activity === 'adding photos' ? 'adding photos' : null;
@@ -530,6 +566,44 @@ export class Game {
     }
     room.roundIndex += 1;
     this.beginRound(room);
+  }
+
+  private pong(player: Member) {
+    const socket = player.socket;
+    if (!socket || socket.readyState !== 1) return;
+    socket.send(JSON.stringify({ type: 'pong', serverNow: Date.now() }));
+  }
+
+  private react(room: Room, player: Member, emojiValue: unknown) {
+    if (room.phase !== 'reveal' && room.phase !== 'final') {
+      throw new GameError(400, 'Reactions are for the reveal.');
+    }
+    const emoji = REACTION_EMOJIS.find((item) => item === emojiValue);
+    if (!emoji) throw new GameError(400, 'Pick a reaction from the list.');
+    const now = Date.now();
+    player.reactAt = player.reactAt.filter((at) => now - at < REACT_WINDOW_MS);
+    const last = player.reactAt.at(-1) ?? 0;
+    if (now - last < REACT_GAP_MS || player.reactAt.length >= REACT_WINDOW_MAX) {
+      throw new GameError(429, 'Give that reaction a moment.');
+    }
+    player.reactAt.push(now);
+    const reaction = {
+      id: randomBytes(6).toString('hex'),
+      emoji: emoji as ReactionEmoji,
+      playerId: player.id,
+      name: player.name,
+      color: player.color,
+      at: now,
+    };
+    for (const member of room.players.values()) {
+      const socket = member.socket;
+      if (!socket || socket.readyState !== 1) continue;
+      try {
+        socket.send(JSON.stringify({ type: 'reaction', reaction }));
+      } catch {
+        // Close handler marks the player disconnected.
+      }
+    }
   }
 
   private again(room: Room, player: Member) {
@@ -823,6 +897,8 @@ export class Game {
               standings: board,
               closestPlace: highlights?.place ?? null,
               closestTime: highlights?.time ?? null,
+              memories: this.memories(room, player),
+              awards: this.awards(room),
               credits: room.demo ? room.credits : [],
             }
           : null,
@@ -891,12 +967,81 @@ export class Game {
     };
   }
 
-  private insertPhoto(room: Room, owner: Member, buffer: Buffer, meta: PhotoMeta): StoredPhoto {
+  private memories(room: Room, player: Member): MemoryRound[] {
+    return room.history.map((round) => {
+      const photo = room.photos.get(round.photoId);
+      let closestKm: number | null = null;
+      let closestName: string | null = null;
+      for (const guess of round.guesses) {
+        if (guess.distanceKm == null) continue;
+        if (closestKm == null || guess.distanceKm < closestKm) {
+          closestKm = guess.distanceKm;
+          closestName = guess.name;
+        }
+      }
+      return {
+        index: round.index,
+        photoUrl: photo ? this.photoUrl(photo, player) : '',
+        placeName: round.truth.placeName,
+        year: round.truth.year,
+        month: round.truth.month,
+        day: round.truth.day,
+        hour: round.truth.hour,
+        minute: round.truth.minute,
+        ownerName: round.truth.ownerName,
+        ownerColor: round.truth.ownerColor,
+        closestKm,
+        closestName,
+      };
+    });
+  }
+
+  private awards(room: Room): Award[] {
+    const awards: Award[] = [];
+    const standings = this.standings(room);
+    const leader = standings[0];
+    if (leader && leader.score > 0) {
+      awards.push({
+        id: 'sharpest',
+        title: 'Sharpest Eye',
+        playerId: leader.id,
+        name: leader.name,
+        color: leader.color,
+        detail: `${leader.score.toLocaleString('en-US')} points`,
+      });
+    }
+    const place = this.highlights(room).place;
+    if (place) {
+      awards.push({
+        id: 'closest-pin',
+        title: 'Closest Pin',
+        playerId: place.playerId,
+        name: place.name,
+        color: place.color,
+        detail: `${place.distanceKm < 1 ? 'On the spot' : `${place.distanceKm.toFixed(1)} km off`} · round ${place.roundIndex}`,
+      });
+    }
+    const time = this.highlights(room).time;
+    if (time) {
+      awards.push({
+        id: 'time-traveler',
+        title: 'Time Traveler',
+        playerId: time.playerId,
+        name: time.name,
+        color: time.color,
+        detail: `Round ${time.roundIndex}`,
+      });
+    }
+    return awards;
+  }
+
+  private insertPhoto(room: Room, owner: Member, buffer: Buffer, meta: PhotoMeta, hash = photoHash(buffer)): StoredPhoto {
     const photo: StoredPhoto = {
       id: randomBytes(12).toString('hex'),
       roomCode: room.code,
       ownerId: owner.id,
       buffer,
+      hash,
       meta,
     };
     room.photos.set(photo.id, photo);
@@ -928,6 +1073,7 @@ export class Game {
       order: 0,
       activity: null,
       socket: null,
+      reactAt: [],
     };
   }
 
@@ -962,9 +1108,9 @@ export class Game {
     room.emptySince = anyone ? null : (room.emptySince ?? Date.now());
   }
 
-  private sweep() {
-    const cutoff = Date.now() - 2 * 60 * 60 * 1000;
-    for (const room of this.rooms.values()) {
+  sweep(now = Date.now()) {
+    const cutoff = now - EMPTY_ROOM_MS;
+    for (const room of [...this.rooms.values()]) {
       if (room.emptySince != null && room.emptySince < cutoff) this.deleteRoom(room);
     }
   }

@@ -6,6 +6,8 @@ export type TimerSetting = number;
 export const TIMER_MIN_SEC = 5;
 export const TIMER_MAX_SEC = 600;
 export const TIMER_PRESETS = [30, 45, 60, 90, 120, 180] as const;
+export const REACTION_EMOJIS = ['🔥', '😂', '🤯', '❤️', '👏'] as const;
+export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
 
 export interface Settings {
   rounds: RoundSetting;
@@ -153,8 +155,43 @@ export interface ClientState {
       dayDiff: number;
       minuteDiff: number;
     };
+    memories: MemoryRound[];
+    awards: Award[];
     credits: Credit[];
   };
+}
+
+export interface MemoryRound {
+  index: number;
+  photoUrl: string;
+  placeName: string;
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  ownerName: string;
+  ownerColor: string;
+  closestKm: number | null;
+  closestName: string | null;
+}
+
+export interface Award {
+  id: 'sharpest' | 'closest-pin' | 'time-traveler';
+  title: string;
+  playerId: string;
+  name: string;
+  color: string;
+  detail: string;
+}
+
+export interface ReactionEvent {
+  id: string;
+  emoji: ReactionEmoji;
+  playerId: string;
+  name: string;
+  color: string;
+  at: number;
 }
 
 export interface GuessInput {

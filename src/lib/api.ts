@@ -52,15 +52,15 @@ export const api = {
   startDemo: (name: string) => request<SessionInfo>('/api/demo', { body: { name } }),
   geocode: (q: string) => request<{ results: { name: string; lat: number; lng: number }[] }>(`/api/geocode?q=${encodeURIComponent(q)}`),
   reverse: (lat: number, lng: number) => request<{ name: string }>(`/api/reverse?lat=${lat}&lng=${lng}`),
-  async uploadPhoto(code: string, token: string, blob: Blob, meta: PhotoMeta) {
+  async uploadPhoto(code: string, token: string, blob: Blob, meta: PhotoMeta, confirmNullIsland = false) {
     const imageBase64 = await blobToDataUrl(blob);
     return request<{ photo: YourPhoto }>(`/api/rooms/${code}/photos`, {
       token,
-      body: { imageBase64, meta },
+      body: { imageBase64, meta, confirmNullIsland },
     });
   },
-  updatePhoto: (code: string, token: string, id: string, meta: PhotoMeta) =>
-    request<{ photo: YourPhoto }>(`/api/rooms/${code}/photos/${id}`, { method: 'PATCH', token, body: { meta } }),
+  updatePhoto: (code: string, token: string, id: string, meta: PhotoMeta, confirmNullIsland = false) =>
+    request<{ photo: YourPhoto }>(`/api/rooms/${code}/photos/${id}`, { method: 'PATCH', token, body: { meta, confirmNullIsland } }),
   removePhoto: (code: string, token: string, id: string) =>
     request<{ ok: boolean }>(`/api/rooms/${code}/photos/${id}`, { method: 'DELETE', token }),
 };

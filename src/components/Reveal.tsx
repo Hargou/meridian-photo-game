@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { formatDistance, formatPoints, formatTimeGap, formatWhen } from '../../shared/format';
 import type { GuessView } from '../../shared/types';
 import { useSession } from '../session';
-import { Avatar, CountUp, Meter, RoundPhoto } from './Bits';
+import { Avatar, CountUp, RoundPhoto } from './Bits';
 import { Lightbox } from './Lightbox';
 import { MapFrame, MapView, type MapLine, type MapMarker } from './MapView';
 import { Reactions } from './Reactions';
@@ -78,7 +78,7 @@ export function Reveal() {
         </p>
       </header>
       <div className="reveal-stage">
-        <button type="button" className="reveal-photo" onClick={() => setZoom(true)}>
+        <button type="button" className="reveal-photo" aria-label="View the photo full screen" onClick={() => setZoom(true)}>
           <RoundPhoto src={reveal.photoUrl} alt="Round photograph" />
         </button>
         <MapFrame className="reveal-map" testId="reveal-map">
@@ -142,37 +142,40 @@ export function Reveal() {
 
 function Breakdown({ guess, ownerOn }: { guess: GuessView; ownerOn: boolean }) {
   return (
-    <dl className="breakdown">
+    <dl className="breakdown" data-testid="score-breakdown">
       <div>
-        <dt>Place</dt>
+        <dt>Distance</dt>
         <dd>
-          <span>{formatPoints(guess.locationPoints)}</span>
-          <Meter value={guess.locationPoints} max={5000} />
-          <small>{guess.distanceKm == null ? 'No pin' : formatDistance(guess.distanceKm)}</small>
+          <strong>{formatPoints(guess.locationPoints)}</strong>
+          <span>{guess.distanceKm == null ? 'No pin' : formatDistance(guess.distanceKm)}</span>
         </dd>
       </div>
       <div>
-        <dt>When</dt>
+        <dt>Time</dt>
         <dd>
-          <span>{formatPoints(guess.timePoints)}</span>
-          <Meter value={guess.timePoints} max={5000} />
-          <small>
+          <strong>{formatPoints(guess.timePoints)}</strong>
+          <span>
             {guess.year == null
               ? 'No time'
               : `${formatWhen(guess.year, guess.month ?? 1, guess.day ?? 1, guess.hour ?? 0, guess.minute ?? 0)} · ${formatTimeGap(guess.yearDiff ?? 0, guess.dayDiff ?? 0, guess.minuteDiff ?? 0)}`}
-          </small>
+          </span>
         </dd>
       </div>
       {ownerOn && (
         <div>
-          <dt>Who</dt>
+          <dt>Owner</dt>
           <dd>
-            <span>{formatPoints(guess.ownerPoints)}</span>
-            <Meter value={guess.ownerPoints} max={1000} />
-            <small>{guess.ownerGuessName ? `Guessed ${guess.ownerGuessName}` : 'No guess'}</small>
+            <strong>{formatPoints(guess.ownerPoints)}</strong>
+            <span>{guess.ownerGuessName ? `Guessed ${guess.ownerGuessName}` : 'No guess'}</span>
           </dd>
         </div>
       )}
+      <div className="breakdown-total">
+        <dt>Total</dt>
+        <dd>
+          <strong>{formatPoints(guess.total)}</strong>
+        </dd>
+      </div>
     </dl>
   );
 }

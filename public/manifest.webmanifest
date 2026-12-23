@@ -1,0 +1,16 @@
+{
+  "name": "Meridian",
+  "short_name": "Meridian",
+  "description": "A camera-roll party game. Guess where a photo was taken, and when.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#efeae0",
+  "theme_color": "#efeae0",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}

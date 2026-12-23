@@ -6,6 +6,8 @@ import { ApiError } from '../lib/api';
 import { preparePhoto, releaseDrafts, type DraftPhoto } from '../lib/images';
 import { useSession } from '../session';
 import { Avatar, Mast, ScoringModal } from './Bits';
+import { RoomQr } from './RoomQr';
+import { inviteUrl } from '../../shared/invite';
 import { dateReady, EditServerPhoto, placeReady, ReviewBatch } from './Review';
 import { RouletteDeal, type DealView } from './RouletteDeal';
 import { TimerField } from './TimerField';
@@ -482,7 +484,6 @@ export function Lobby() {
 
   const humans = state.players.filter((player) => !player.isBot);
   const archive = state.players.find((player) => player.isBot);
-  const link = `${location.origin}/?room=${state.code}`;
 
   function patch(partial: Partial<Settings>) {
     if (!state) return;
@@ -526,7 +527,13 @@ export function Lobby() {
               {copied ? 'Link copied' : 'Share link'}
             </button>
           </div>
-          <p className="fine">{link}</p>
+          <div className="invite">
+            <RoomQr code={state.code} />
+            <div>
+              <p className="kicker">Scan to join</p>
+              <p className="fine" data-testid="invite-link">{inviteUrl(state.code)}</p>
+            </div>
+          </div>
           <h2 className="section-label">At the table</h2>
           <div className="players">
             {humans.map((player) => (
@@ -649,6 +656,8 @@ export function Lobby() {
             data-testid="photo-input"
             className="sr"
             type="file"
+            aria-label="Add photos from the camera roll"
+            tabIndex={-1}
             accept={ACCEPT}
             multiple
             onChange={(event) => {
@@ -661,6 +670,8 @@ export function Lobby() {
             data-testid="roulette-input"
             className="sr"
             type="file"
+            aria-label="Choose a Photo Roulette batch"
+            tabIndex={-1}
             accept={ACCEPT}
             multiple
             onChange={(event) => {
@@ -674,6 +685,8 @@ export function Lobby() {
             type="file"
             accept={ACCEPT}
             multiple
+            aria-label="Choose a folder of photos"
+            tabIndex={-1}
             webkitdirectory=""
             onChange={(event) => {
               if (event.target.files) void beginDeal([...event.target.files], slotCount(state.settings.rounds, state.yourPhotos.length), blind);
@@ -683,7 +696,7 @@ export function Lobby() {
           {state.yourPhotos.length > 0 && (
             <div className="film" role="list">
               {state.yourPhotos.map((photo) => (
-                <button key={photo.id} type="button" className="thumb" onClick={() => setEditing(photo)}>
+                <button key={photo.id} type="button" className="thumb" aria-label={`Edit ${photo.placeName || 'photo'}`} onClick={() => setEditing(photo)}>
                   <img src={photo.url} alt="" />
                   <span className="thumb-caption">{photo.placeName || photo.year}</span>
                 </button>

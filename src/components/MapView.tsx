@@ -252,7 +252,8 @@ export function MapView({
 
   useEffect(() => {
     if (!flyTo || !mapRef.current) return;
-    mapRef.current.flyTo([flyTo.lat, flyTo.lng], flyTo.zoom ?? 12, { duration: 0.5 });
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    mapRef.current.flyTo([flyTo.lat, flyTo.lng], flyTo.zoom ?? 12, { duration: reduce ? 0 : 0.5, animate: !reduce });
   }, [flyTo?.token]);
 
   useEffect(() => {

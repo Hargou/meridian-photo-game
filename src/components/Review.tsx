@@ -123,6 +123,8 @@ export function ReviewBatch({
                 key={draft.localId}
                 type="button"
                 className={draft.localId === current?.localId ? 'thumb on' : 'thumb'}
+                aria-label={ok ? 'Photo ready to add' : 'Photo still needs a date or a place'}
+                aria-pressed={draft.localId === current?.localId}
                 onClick={() => onSelect(draft.localId)}
               >
                 <img src={draft.previewUrl} alt="" />

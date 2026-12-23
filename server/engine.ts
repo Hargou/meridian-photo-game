@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { WebSocket } from 'ws';
+import { formatDistance } from '../shared/format';
 import { daysInMonth, scorePartial } from '../shared/scoring';
 import { yearBounds } from '../shared/years';
 import { PLAYER_COLORS, REACTION_EMOJIS, TIMER_MAX_SEC, TIMER_MIN_SEC } from '../shared/types';
@@ -1018,7 +1019,7 @@ export class Game {
         playerId: place.playerId,
         name: place.name,
         color: place.color,
-        detail: `${place.distanceKm < 1 ? 'On the spot' : `${place.distanceKm.toFixed(1)} km off`} · round ${place.roundIndex}`,
+        detail: `${place.distanceKm < 1 ? 'On the spot' : `${formatDistance(place.distanceKm)} off`} · round ${place.roundIndex}`,
       });
     }
     const time = this.highlights(room).time;

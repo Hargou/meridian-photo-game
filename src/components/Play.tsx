@@ -180,7 +180,7 @@ export function Play() {
       </header>
       <div className="play-photo">
         <RoundPhoto src={round.photoUrl} alt="Round photograph" onClick={() => setZoom(true)} />
-        <button type="button" className="expand" onClick={() => setZoom(true)}>
+        <button type="button" className="expand" aria-label="View the photo full screen" onClick={() => setZoom(true)}>
           Expand
         </button>
       </div>

@@ -213,7 +213,22 @@ async function playMatch(browser, viewport, tag, { demo }) {
   }
 
   try {
+    const manifest = await fetch(`${base}/manifest.webmanifest`);
+    if (!manifest.ok) throw new Error(`manifest ${manifest.status}`);
+    const manifestBody = await manifest.json();
+    if (manifestBody.display !== 'standalone' || manifestBody.name !== 'Meridian') throw new Error('manifest is not installable');
+    const touch = await fetch(`${base}/apple-touch-icon.png`);
+    if (!touch.ok) throw new Error(`apple touch icon ${touch.status}`);
     await hostPage.goto(base, { waitUntil: 'domcontentloaded' });
+    const install = await hostPage.evaluate(() => ({
+      manifest: document.querySelector('link[rel="manifest"]')?.getAttribute('href'),
+      apple: document.querySelector('link[rel="apple-touch-icon"]')?.getAttribute('href'),
+      capable: document.querySelector('meta[name="apple-mobile-web-app-capable"]')?.getAttribute('content'),
+      title: document.querySelector('meta[name="apple-mobile-web-app-title"]')?.getAttribute('content'),
+    }));
+    if (install.manifest !== '/manifest.webmanifest' || install.apple !== '/apple-touch-icon.png' || install.capable !== 'yes' || install.title !== 'Meridian') {
+      throw new Error(`home screen tags missing: ${JSON.stringify(install)}`);
+    }
     await hostPage.getByTestId('home-name').fill('Ava');
     await hostPage.getByRole('group', { name: 'Timer length' }).getByRole('button', { name: '45s' }).click();
     await shot(hostPage, `01-home-${tag}`);
@@ -242,6 +257,13 @@ async function playMatch(browser, viewport, tag, { demo }) {
     await guestPage.getByText('45s').waitFor();
     await hostPage.locator('label.toggle', { hasText: 'Guess the owner' }).click();
     await guestPage.getByText('guess the owner').waitFor();
+    await hostPage.getByTestId('room-qr').waitFor();
+    const invite = await hostPage.getByTestId('invite-link').innerText();
+    if (invite !== `https://meridian-production-c7d2064e.up.railway.app/?room=${code}`) {
+      throw new Error(`invite link was ${invite}`);
+    }
+    const qrBox = await hostPage.getByTestId('room-qr').boundingBox();
+    if (!qrBox || qrBox.width < 96 || qrBox.height < 96) throw new Error('room QR is too small to scan');
     await shot(hostPage, `02-lobby-${tag}`);
     const copy = hostPage.getByRole('button', { name: 'Copy code' });
     const copyBox = await copy.boundingBox();
@@ -343,6 +365,10 @@ async function playMatch(browser, viewport, tag, { demo }) {
     await assertTap(guestPage, 'lock-guess');
     await shot(guestPage, `06-play-${tag}`);
     await guestPage.getByText('No time').waitFor({ timeout: 60000 });
+    const breakdown = guestPage.getByTestId('score-breakdown');
+    await breakdown.getByText('Distance', { exact: true }).waitFor();
+    await breakdown.getByText('Time', { exact: true }).waitFor();
+    await breakdown.getByText('Total', { exact: true }).waitFor();
     const revealText = await guestPage.locator('body').innerText();
     if (revealText.includes('No pin')) throw new Error('partial pin was not scored');
     await hostPage.getByTestId('reveal-map').waitFor();
